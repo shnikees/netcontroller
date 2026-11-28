@@ -579,6 +579,11 @@ async function loadHistory() {
      already had lines, so whatever was said during a dropout never appeared. */
 
 const STALE_MS = 30000;
+
+// Which script this page is running: index() stamps it into the URL. A page
+// left open across a server restart keeps running its old code against the
+// new server; when the server says a newer script is current, reload.
+const PAGE_VERSION = new URL(document.currentScript.src).searchParams.get("v");
 let socket = null;
 let retryTimer = null;
 let attempts = 0;
@@ -644,6 +649,10 @@ function connect() {
     } else if (msg.type === "health") {
       renderHealth(msg.health);
     } else if (msg.type === "history") {
+      if (msg.version && PAGE_VERSION && String(msg.version) !== PAGE_VERSION) {
+        location.reload();
+        return;
+      }
       reconcileHistory(msg.entries || []);
       if (msg.health) renderHealth(msg.health);
     }
@@ -1077,7 +1086,7 @@ async function loadCourse() {
   labelZoom();
   if (all.length) {
     courseBounds = L.latLngBounds(all);
-    leafletMap.fitBounds(courseBounds.pad(0.05));
+    fitMap();
     mapFitted = true;
   }
 }
@@ -1151,11 +1160,16 @@ function renderPositions(data) {
 }
 
 function fitMap() {
+  // The event area, and only that, when there is a course. Including every
+  // APRS station let one SAG beaconing from home in another town zoom the
+  // whole map out of the city. Without a course, the stations are all there is.
   if (!leafletMap) return;
+  if (courseBounds) {
+    leafletMap.fitBounds(courseBounds.pad(0.03));
+    return;
+  }
   const points = [...mapMarkers.values()].map((m) => m.getLatLng());
-  let bounds = points.length ? L.latLngBounds(points) : null;
-  if (courseBounds) bounds = bounds ? bounds.extend(courseBounds) : courseBounds;
-  if (bounds) leafletMap.fitBounds(bounds.pad(0.05), { maxZoom: 15 });
+  if (points.length) leafletMap.fitBounds(L.latLngBounds(points).pad(0.2), { maxZoom: 15 });
 }
 
 async function refreshPositions() {

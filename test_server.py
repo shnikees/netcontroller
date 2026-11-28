@@ -180,3 +180,25 @@ def test_export_writes_files(context, tmp_path) -> None:
     body = client.post("/api/export").json()
     assert body["entries"] == 1
     assert len(body["files"]) == 2
+
+
+def test_the_page_names_its_script_version_and_the_socket_repeats_it() -> None:
+    """A phone kept a tab open across a server restart and ran the old script
+    against the new server. The page now knows its version, and the server
+    names the current one to every connecting page, which reloads on a
+    mismatch (static/app.js)."""
+    import re as _re
+
+    from fastapi.testclient import TestClient
+
+    from server import Broadcaster, create_app
+    from transcript_store import TranscriptStore
+
+    client = TestClient(create_app(TranscriptStore(), [], Broadcaster()))
+    page = client.get("/")
+    stamped = _re.search(r"/static/app\.js\?v=(\d+)", page.text)
+    assert stamped
+    assert page.headers["cache-control"] == "no-store"
+    with client.websocket_connect("/ws") as ws:
+        history = ws.receive_json()
+    assert str(history["version"]) == stamped.group(1)

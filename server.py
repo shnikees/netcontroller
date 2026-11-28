@@ -23,7 +23,7 @@ from datetime import datetime
 from pathlib import Path
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -114,9 +114,24 @@ def create_app(
         response.headers["Cache-Control"] = "no-store"
         return response
 
+    def script_version() -> int:
+        """Changes whenever app.js does. See index() and the ws history."""
+        return int((STATIC_DIR / "app.js").stat().st_mtime)
+
     @app.get("/")
-    async def index() -> FileResponse:
-        return FileResponse(STATIC_DIR / "index.html")
+    async def index() -> HTMLResponse:
+        """The dashboard, with its script named by version.
+
+        The no_cache middleware already stops a browser caching anything; the
+        version is for the other way a page goes stale. A phone kept a tab open
+        across a server restart and went on running the old script against the
+        new server -- the map counted stations the old way and nothing on
+        screen said so. The page now knows which script it is running, and the
+        server tells every page that connects which one is current.
+        """
+        page = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+        page = page.replace('src="/static/app.js"', f'src="/static/app.js?v={script_version()}"')
+        return HTMLResponse(page)
 
     @app.get("/api/history")
     async def history() -> JSONResponse:
@@ -372,6 +387,7 @@ def create_app(
             await websocket.send_json(
                 {
                     "type": "history",
+                    "version": script_version(),
                     "entries": store.all(),
                     "health": health.snapshot() if health else None,
                 }
