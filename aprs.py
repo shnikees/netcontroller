@@ -50,6 +50,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from callsign_match import RosterEntry
 
@@ -121,6 +122,9 @@ class Positions:
             return {
                 "enabled": True,
                 "refresh_s": self.refresh_s,
+                # How many stations the map is looking for: not the whole
+                # roster when some are marked "-" (not on APRS).
+                "tracked": sum(1 for e in self.roster if (e.aprs or "").strip() != "-"),
                 "updated": self._fetched_at or None,
                 "error": self._error,
                 "stations": list(self._stations),
@@ -218,3 +222,21 @@ def from_config(config, roster: list[RosterEntry]) -> Positions | None:
         max_age_s=float(settings.max_age_min) * 60,
         user_agent=settings.user_agent,
     )
+
+
+def load_course(path: str) -> dict | None:
+    """The course overlay, or None when there is none or it cannot be read.
+
+    A bad file costs the overlay, never the app: the log is what matters on
+    race day, and the map is a convenience beside it.
+    """
+    if not path:
+        return None
+    try:
+        with open(Path(path).expanduser(), encoding="utf-8") as handle:
+            course = json.load(handle)
+        log.info("Course overlay: %d features from %s", len(course.get("features", [])), path)
+        return course
+    except (OSError, ValueError) as exc:
+        log.warning("Could not load the course overlay %s: %s", path, exc)
+        return None

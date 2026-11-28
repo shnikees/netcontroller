@@ -313,11 +313,21 @@
     td.text { grid-column: 1 / -1; grid-row: 2; margin-top: 0.3rem; overflow-wrap: anywhere; }
   }
 
-  .map-label {
+  /* Qualified with .leaflet-tooltip: Leaflet's stylesheet loads after this one
+     and would otherwise win, which drew every label as a white box. */
+  .leaflet-tooltip.map-label {
     background: rgba(13,16,23,0.85); color: #e8edf5; border: 1px solid #3a4352;
     font-weight: 600; font-size: 0.75rem; padding: 1px 5px; box-shadow: none;
   }
-  .map-label::before { display: none; }
+  .leaflet-tooltip.map-label::before { display: none; }
+  .leaflet-tooltip.course-label { font-weight: 500; font-size: 0.68rem; padding: 0 3px; }
+  .leaflet-tooltip.medical-label { border-color: #ff6b6b; color: #ffb3b3; }
+  .leaflet-tooltip.sector-label { font-size: 0.8rem; background: rgba(13,16,23,0.65); }
+  .leaflet-tooltip.aprs-label {
+    background: var(--accent); color: #0d1017; border-color: var(--accent); font-size: 0.8rem;
+  }
+  .labels-off .leaflet-tooltip.course-label { display: none; }
+  .leaflet-control-layers { background: var(--panel); color: var(--text); border: 1px solid var(--line); }
   .leaflet-container { background: #1b202a; font: inherit; }
   .setting-group {
     margin-top: 1.2rem; font-size: 0.72rem; text-transform: uppercase;

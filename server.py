@@ -96,6 +96,7 @@ def create_app(
     on_setting=None,
     config_path: str | None = None,
     positions=None,
+    course: dict | None = None,
 ) -> FastAPI:
     app = FastAPI(title="Ham Net STT")
     by_callsign = {e.callsign: e for e in roster}
@@ -133,7 +134,7 @@ def create_app(
                 # Whether to offer the map. Saying so here, rather than having
                 # the page probe /api/positions, keeps a page load from ever
                 # costing an aprs.fi lookup.
-                "map": positions is not None,
+                "map": positions is not None or course is not None,
             }
         )
 
@@ -313,6 +314,13 @@ def create_app(
             ", ".join(result["written"]) or "nothing",
         )
         return JSONResponse(result)
+
+    @app.get("/api/course")
+    async def course_overlay() -> JSONResponse:
+        """The event's course and stations, loaded once at startup from a file
+        -- see tools/fetch_caltopo.py. Never fetched live: race morning is no
+        time to depend on somebody else's map server."""
+        return JSONResponse(course or {"type": "FeatureCollection", "features": [], "layers": []})
 
     @app.get("/api/positions")
     async def station_positions() -> JSONResponse:

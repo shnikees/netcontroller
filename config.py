@@ -386,6 +386,10 @@ class AprsConfig:
     user_agent: str = "netcontroller/0.1 (+https://github.com/shnikees/netcontroller)"
     """aprs.fi requires the client's name, version and a link to its home page
     in the User-Agent. Point the link at your own copy if you run a fork."""
+    course_file: str = ""
+    """A course overlay for the map: GeoJSON from tools/fetch_caltopo.py. Drawn
+    under the APRS positions -- course, sectors, medical and water stations --
+    and works without an aprs.fi key. Keep the file out of the repository."""
 
 
 @dataclass

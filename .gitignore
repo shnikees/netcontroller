@@ -17,3 +17,7 @@ voice_audio/
 .callsign-cache.json
 # Downloaded speaker models: 25 MB each, and fetched not authored.
 models/*.onnx
+
+# Event course overlays (tools/fetch_caltopo.py): event data, may carry
+# things shared only with volunteers.
+course*.geojson

@@ -998,6 +998,89 @@ let leafletMap = null;
 let mapMarkers = new Map();
 let mapTimer = null;
 let mapFitted = false;
+let courseBounds = null;
+let courseLoaded = false;
+
+/* The event's course, from tools/fetch_caltopo.py via /api/course. Each
+   CalTopo folder becomes a layer that can be switched on and off; the busy
+   ones (mile markers, police posts) start switched off. Sectors are drawn
+   wide and faint underneath, labelled, because Bike assignments are by area. */
+async function loadCourse() {
+  if (courseLoaded) return;
+  courseLoaded = true;
+  let data;
+  try {
+    data = await (await fetch("/api/course")).json();
+  } catch (_) {
+    return;
+  }
+  if (!data.features || !data.features.length) return;
+
+  // Drawn bottom to top: sectors under the course, medical last so a medical
+  // station sharing a spot with a water station (Med 1 is at W3) stays visible.
+  const order = (name) =>
+    ({ Sectors: 0, Course: 1, Water: 3, Medical: 9 })[name] ?? 5;
+  const layers = [...(data.layers || [])].sort((a, b) => order(a.name) - order(b.name));
+  const groups = new Map(layers.map((l) => [l.name, { group: L.layerGroup(), visible: l.visible }]));
+  const all = [];
+
+  for (const feature of data.features) {
+    const p = feature.properties;
+    const entry = groups.get(p.layer);
+    if (!entry) continue;
+    const colour = p.colour || "#6fb3ff";
+    if (feature.geometry.type === "Point") {
+      const [lng, lat] = feature.geometry.coordinates;
+      all.push([lat, lng]);
+      const small = /MPs$/.test(p.layer) || p.layer === "Seattle PD";
+      const marker = L.circleMarker([lat, lng], {
+        radius: small ? 3 : 6, weight: 1, color: "#0d1017",
+        fillColor: colour, fillOpacity: 0.95,
+      }).bindTooltip(escapeHTML(p.title), {
+        permanent: p.layer !== "Seattle PD", direction: "top",
+        className: `map-label course-label${p.layer === "Medical" ? " medical-label" : ""}`,
+        offset: [0, -4],
+      });
+      if (p.description) {
+        marker.bindPopup(`<strong>${escapeHTML(p.title)}</strong><br>${escapeHTML(p.description)}`);
+      }
+      entry.group.addLayer(marker);
+    } else {
+      const sector = p.layer === "Sectors";
+      const line = L.geoJSON(feature, {
+        style: { color: colour, weight: sector ? 9 : p.weight || 4, opacity: sector ? 0.3 : 0.9 },
+      });
+      entry.group.addLayer(line);
+      const coords = feature.geometry.type === "LineString" ? feature.geometry.coordinates : [];
+      for (const [lng, lat] of coords) all.push([lat, lng]);
+      if (sector && coords.length) {
+        const [lng, lat] = coords[Math.floor(coords.length / 2)];
+        entry.group.addLayer(
+          L.tooltip({ permanent: true, direction: "center", className: "map-label sector-label" })
+            .setLatLng([lat, lng]).setContent(escapeHTML(p.title))
+        );
+      }
+    }
+  }
+
+  const overlays = {};
+  for (const [name, { group, visible }] of groups) {
+    overlays[name] = group;
+    if (visible) group.addTo(leafletMap);
+  }
+  L.control.layers(null, overlays, { collapsed: true, position: "topright" }).addTo(leafletMap);
+  // Station labels only once zoomed in: across the whole course on a phone
+  // they pile into an unreadable stack. Sector labels and live stations stay.
+  const labelZoom = () =>
+    leafletMap.getContainer().classList.toggle("labels-off", leafletMap.getZoom() < 14);
+  leafletMap.on("zoomend", labelZoom);
+  labelZoom();
+  if (all.length) {
+    courseBounds = L.latLngBounds(all);
+    leafletMap.fitBounds(courseBounds.pad(0.05));
+    mapFitted = true;
+  }
+}
 
 function loadLeaflet() {
   if (window.L) return Promise.resolve();
@@ -1041,8 +1124,8 @@ function renderPositions(data) {
     ].filter(Boolean);
     let marker = mapMarkers.get(s.callsign);
     if (!marker) {
-      marker = L.circleMarker([s.lat, s.lng], { radius: 8, weight: 2, fillOpacity: 0.85 })
-        .bindTooltip(escapeHTML(label), { permanent: true, direction: "right", className: "map-label", offset: [8, 0] })
+      marker = L.circleMarker([s.lat, s.lng], { radius: 9, weight: 3, fillOpacity: 0.85, pane: "markerPane" })
+        .bindTooltip(escapeHTML(label), { permanent: true, direction: "right", className: "map-label aprs-label", offset: [10, 0] })
         .addTo(leafletMap);
       mapMarkers.set(s.callsign, marker);
     }
@@ -1053,8 +1136,13 @@ function renderPositions(data) {
     if (!seen.has(callsign)) { marker.remove(); mapMarkers.delete(callsign); }
   }
 
-  const total = roster.length;
+  const total = data.tracked ?? roster.length;
   const when = data.updated ? ageText(now - data.updated) : "never";
+  if (data.enabled === false) {
+    mapStatus.textContent = "course only — APRS positions are off (no aprs.fi key)";
+    mapStatus.classList.remove("bad");
+    return;
+  }
   mapStatus.textContent = data.error
     ? `${data.error} — showing positions from ${when}`
     : `${mapMarkers.size} of ${total} stations · updated ${when}`;
@@ -1063,9 +1151,11 @@ function renderPositions(data) {
 }
 
 function fitMap() {
-  if (!leafletMap || !mapMarkers.size) return;
-  const bounds = L.latLngBounds([...mapMarkers.values()].map((m) => m.getLatLng()));
-  leafletMap.fitBounds(bounds.pad(0.2), { maxZoom: 15 });
+  if (!leafletMap) return;
+  const points = [...mapMarkers.values()].map((m) => m.getLatLng());
+  let bounds = points.length ? L.latLngBounds(points) : null;
+  if (courseBounds) bounds = bounds ? bounds.extend(courseBounds) : courseBounds;
+  if (bounds) leafletMap.fitBounds(bounds.pad(0.05), { maxZoom: 15 });
 }
 
 async function refreshPositions() {
@@ -1104,6 +1194,7 @@ async function openMap() {
     }).addTo(leafletMap);
   }
   setTimeout(() => leafletMap.invalidateSize(), 0);
+  await loadCourse();
   refreshPositions();
 }
 

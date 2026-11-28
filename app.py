@@ -1370,6 +1370,7 @@ async def run(
         config=config,
         config_path=str(config_path) if config_path else None,
         positions=aprs.from_config(config, roster),
+        course=aprs.load_course(config.aprs.course_file),
     )
 
     pipeline = Pipeline(

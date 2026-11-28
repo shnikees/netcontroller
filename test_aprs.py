@@ -221,3 +221,103 @@ def test_a_dash_means_not_on_aprs() -> None:
     roster = ROSTER + [RosterEntry("K7ZZZ", tactical="Incident Command", aprs="-")]
     names = positions(roster, FakeAprs({})).names()
     assert not any(e.callsign == "K7ZZZ" for e in names.values())
+
+
+# -- the course overlay ------------------------------------------------------
+
+
+def _caltopo_sample() -> dict:
+    """The shape of CalTopo's /since/0 response, trimmed to one of each kind."""
+    return {"result": {"state": {"features": [
+        {"id": "f1", "properties": {"class": "Folder", "title": "Medical"}},
+        {"id": "f2", "properties": {"class": "Folder", "title": "Sectors"}},
+        {"id": "f3", "properties": {"class": "Folder", "title": "Seattle PD"}},
+        {"properties": {"class": "Marker", "title": "Med 1", "folderId": "f1",
+                        "marker-color": "FF0000", "description": "Located at Water #3",
+                        "creator": "02T401", "-created-by": "02T401"},
+         "geometry": {"type": "Point", "coordinates": [-122.2876259, 47.5830096, 0, 0]}},
+        {"properties": {"class": "Shape", "title": "B", "folderId": "f2", "stroke": "#0000ff",
+                        "stroke-width": 4},
+         "geometry": {"type": "LineString", "coordinates": [[-122.3, 47.6, 0, 0], [-122.31, 47.61, 0, 0]]}},
+        {"properties": {"class": "Shape", "title": "Full course", "stroke": "#ff0000"},
+         "geometry": {"type": "LineString", "coordinates": [[-122.3, 47.6], [-122.4, 47.7]]}},
+        {"properties": {"class": "Marker", "title": "SPD", "folderId": "f3", "marker-color": "0000FF"},
+         "geometry": {"type": "Point", "coordinates": [-122.3, 47.6, 0, 0]}},
+        {"properties": {"class": "Marker", "title": "M1", "folderId": "f1",
+                        "description": "<div><b>description</b>: <i>empty</i></div>"},
+         "geometry": {"type": "Point", "coordinates": [-122.3, 47.6]}},
+    ]}}}
+
+
+def _converter():
+    import importlib.util
+    from pathlib import Path
+
+    spec = importlib.util.spec_from_file_location(
+        "fetch_caltopo", Path(__file__).parent / "tools" / "fetch_caltopo.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_caltopo_folders_become_layers() -> None:
+    course = _converter().convert(_caltopo_sample())
+    by_title = {f["properties"]["title"]: f for f in course["features"]}
+    assert by_title["Med 1"]["properties"]["layer"] == "Medical"
+    assert by_title["Med 1"]["properties"]["colour"] == "#ff0000"
+    assert by_title["Med 1"]["properties"]["description"] == "Located at Water #3"
+    assert by_title["Full course"]["properties"]["layer"] == "Course"
+    # Bikes are assigned by area, so a sector is labelled the way they say it.
+    assert "Area B" in by_title
+
+
+def test_caltopo_geometry_is_trimmed_to_lng_lat() -> None:
+    course = _converter().convert(_caltopo_sample())
+    med = next(f for f in course["features"] if f["properties"]["title"] == "Med 1")
+    assert med["geometry"]["coordinates"] == [-122.287626, 47.58301]
+
+
+def test_caltopo_account_ids_are_not_kept() -> None:
+    import json as _json
+
+    text = _json.dumps(_converter().convert(_caltopo_sample()))
+    assert "02T401" not in text
+
+
+def test_busy_layers_start_switched_off() -> None:
+    layers = {l["name"]: l["visible"] for l in _converter().convert(_caltopo_sample())["layers"]}
+    assert layers["Seattle PD"] is False
+    assert layers["Medical"] is True
+
+
+def test_an_empty_caltopo_description_is_dropped() -> None:
+    course = _converter().convert(_caltopo_sample())
+    m1 = next(f for f in course["features"] if f["properties"]["title"] == "M1")
+    assert m1["properties"]["description"] == ""
+
+
+def test_map_ids_from_links() -> None:
+    conv = _converter()
+    assert conv.map_id("https://caltopo.com/m/DAQS8S7") == "DAQS8S7"
+    assert conv.map_id("DAQS8S7") == "DAQS8S7"
+
+
+def test_a_missing_course_file_costs_the_overlay_not_the_app(tmp_path, caplog) -> None:
+    from aprs import load_course
+
+    assert load_course("") is None
+    assert load_course(str(tmp_path / "nope.geojson")) is None
+    assert "course overlay" in caplog.text
+
+
+def test_the_course_is_served_and_offers_the_map_without_a_key() -> None:
+    from fastapi.testclient import TestClient
+
+    from server import Broadcaster, create_app
+    from transcript_store import TranscriptStore
+
+    course = _converter().convert(_caltopo_sample())
+    client = TestClient(create_app(TranscriptStore(), ROSTER, Broadcaster(), course=course))
+    assert client.get("/api/history").json()["map"] is True
+    assert len(client.get("/api/course").json()["features"]) == len(course["features"])
+    assert client.get("/api/positions").json()["enabled"] is False
