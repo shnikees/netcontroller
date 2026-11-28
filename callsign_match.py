@@ -724,7 +724,78 @@ def _glue_singles(tokens: list[Token]) -> list[Token]:
             flush()
             result.append(token)
     flush()
-    return result
+    return _join_prefix_to_suffix(
+        [piece for token in result for piece in _split_at_callsign_boundary(token)]
+    )
+
+
+_CALLSIGN_PIECE = re.compile(r"[A-Z]{1,2}[0-9][A-Z]{1,3}")
+
+
+def _split_at_callsign_boundary(token: Token) -> list[Token]:
+    """Cut a glued run that is too long to be one callsign at the callsign edge.
+
+    People say their callsign twice back to back, the second time differently:
+    "November seven Bravo Charlie November, N seven BCN". Gluing every single
+    character in sight turned that into "N7BCNN7" and then "BCN" -- not
+    callsign shaped, so nothing was found at all. Heard live on a repeater on
+    2026-11-27. A US callsign ends after at most three suffix letters, so a
+    run that is not itself callsign shaped is cut where one ends.
+
+    A run that already is callsign shaped, strictly or loosely, is left alone:
+    the loose shape exists to salvage near-misses, and cutting those would undo
+    it.
+    """
+    text = token.text.upper()
+    if (
+        len(text) <= 4
+        or not any(c.isdigit() for c in text)
+        or CALLSIGN_RE.fullmatch(text)
+        or LOOSE_CALLSIGN_RE.fullmatch(text)
+    ):
+        return [token]
+    pieces: list[Token] = []
+    cursor = 0
+    for found in _CALLSIGN_PIECE.finditer(text):
+        if found.start() > cursor:
+            pieces.append(Token(text[cursor : found.start()], token.start, token.end))
+        pieces.append(Token(found.group(), token.start, token.end))
+        cursor = found.end()
+    if cursor < len(text):
+        pieces.append(Token(text[cursor:], token.start, token.end))
+    return pieces if len(pieces) > 1 else [token]
+
+
+_BARE_PREFIX = re.compile(r"[A-Z]{1,2}[0-9]")
+_BARE_SUFFIX = re.compile(r"[A-Z]{1,3}")
+
+
+def _join_prefix_to_suffix(tokens: list[Token]) -> list[Token]:
+    """ "N7" then "BCN" is one callsign said as letter, digit, then initials.
+
+    The model writes a suffix it heard as letters as a capitalised word, so it
+    arrives as a separate token and the prefix was left stranded. Only a bare
+    prefix-and-digit followed by one to three letters is joined; filler words
+    have already become breaks by this point, so "N7 THE" never gets here.
+    """
+    out: list[Token] = []
+    i = 0
+    while i < len(tokens):
+        current = tokens[i]
+        following = tokens[i + 1] if i + 1 < len(tokens) else None
+        if (
+            following is not None
+            and _BARE_PREFIX.fullmatch(current.text.upper())
+            and _BARE_SUFFIX.fullmatch(following.text.upper())
+        ):
+            out.append(
+                Token(current.text.upper() + following.text.upper(), current.start, following.end)
+            )
+            i += 2
+            continue
+        out.append(current)
+        i += 1
+    return out
 
 
 # --------------------------------------------------------------------------

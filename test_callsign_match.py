@@ -512,3 +512,40 @@ def test_roster_csv_can_assign_stations_to_frequencies(tmp_path) -> None:
     assert entries["N5DEF"].sources == ()
     assert entries["N5DEF"].on_source("Repeater")
     assert not entries["W6ABC"].on_source("Simplex")
+
+
+# -- a callsign said twice, two ways ----------------------------------------
+#
+# Heard live on a UHF repeater on 2026-11-27: an operator gave their call
+# phonetically and then again letter by letter, in one breath. Every single
+# character was glued into one run -- "W6ABCW6" and then "ABC" -- which is not
+# callsign shaped, so nothing at all was found. Callsigns here are fictional.
+
+W6ABC_MATCHER = CallsignMatcher(roster=[RosterEntry("W6ABC", "Pat"), RosterEntry("K7XYZ", "Sam")])
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "This is Whiskey six. Alpha, Bravo. Charlie W six ABC. Test test test.",
+        "Whiskey six Alpha Bravo Charlie, W six ABC",
+        "W six ABC",
+        "whiskey six alpha bravo charlie whiskey six alpha bravo charlie",
+    ],
+)
+def test_a_callsign_said_twice_in_one_breath_still_matches(text: str) -> None:
+    result = W6ABC_MATCHER.match(text)
+    assert result.matched and result.callsign == "W6ABC"
+
+
+def test_two_different_callsigns_run_together_are_both_found() -> None:
+    found = [r.callsign for r in W6ABC_MATCHER.match_all(
+        "whiskey six alpha bravo charlie kilo seven xray yankee zulu") if r.matched]
+    assert found == ["W6ABC", "K7XYZ"]
+
+
+def test_a_bare_prefix_is_not_joined_to_a_long_word() -> None:
+    """Only one to three letters can be a suffix; "W6 TESTING" stays apart."""
+    from callsign_match import normalize
+
+    assert "W6TESTING" not in normalize("W six testing")
