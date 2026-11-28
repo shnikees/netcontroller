@@ -49,6 +49,9 @@ class TranscriptEntry:
     """What the matcher concluded before the operator corrected it."""
     via_alias: bool = False
     """True when a previously learned correction produced this match."""
+    via_tactical: bool = False
+    """Identified by tactical call alone, with no FCC callsign to confirm it.
+    Defaulted so session files written before tactical calls still load."""
     late: bool = False
     """Transcribed from the disk backlog, after the transmission had passed."""
     source: str = ""
@@ -102,6 +105,7 @@ class TranscriptStore:
         candidate: str | None = None,
         unmatched_reason: str = "",
         via_alias: bool = False,
+        via_tactical: bool = False,
         late: bool = False,
         source: str = "",
         position: str = "",
@@ -120,6 +124,7 @@ class TranscriptStore:
             candidate=candidate,
             unmatched_reason=unmatched_reason,
             via_alias=via_alias,
+            via_tactical=via_tactical,
             late=late,
             source=source,
             position=position,

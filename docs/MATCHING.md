@@ -2,6 +2,19 @@
 
 # Callsign matching
 
+**TL;DR**
+
+- The roster is a CSV of `callsign`, `name`, `tactical`, `position`, `sources`.
+- An FCC callsign is matched fuzzily, because the model mangles it in
+  predictable ways. A tactical call ("Bike 4") is matched exactly, because "Bike
+  4" and "Bike 7" are one character apart.
+- A tactical call names the speaker only where the net's protocol puts one: at
+  the opening, as the second call of "Net Control, Bike 4", or after "this
+  is". Said anywhere else, it's a mention. "Net Control" at the opening is
+  treated as the station being called.
+- The FCC callsign wins any disagreement. When in doubt the line stays
+  unmatched, because a wrong station is worse than none.
+
 The roster, how a spoken callsign becomes a match, and the two things that
 identify a station when the callsign itself is unusable.
 
@@ -11,12 +24,16 @@ Columns are read by name when the file has a header, so the order does not
 matter and anything but `callsign` can be left out:
 
 ```csv
-callsign,name,position,sources
-W6ABC,Alice,Net Control,Repeater
-K7XYZ,Bob,Turn 7,Repeater
-N5DEF,Carol,Mile 8,Repeater;Simplex
-KJ6TUV,Frank,Sweep,
+callsign,name,tactical,position,sources
+W6ABC,Alice,Net Control|NCS,Start/Finish,Repeater
+K7XYZ,Bob,Bike 4,Area C - Mile 3 to Mile 7,Repeater
+N5DEF,Carol,SAG 2,Water Station 3,Repeater;Simplex
+KJ6TUV,Frank,Sweep,,
 ```
+
+**`tactical`** is what the station is called on air. Several spoken forms can
+be given, separated by `|`. See [Tactical calls](#tactical-calls) for when one
+is trusted.
 
 **`position`** is where the operator is posted. On an event net this is the
 point of identifying them at all — the callsign is how net control knows where
@@ -31,7 +48,62 @@ a transmission came from — so it shows on every line and in the exported log:
 station who is away can be commented out rather than deleted.
 
 Files without a header still work and are read as `callsign, name, sources,
-position`.
+position`. A tactical column needs the header.
+
+## Tactical calls
+
+On an event net most transmissions identify by tactical call, with the FCC
+callsign at the end or only every ten minutes. The protocol this follows: a
+field station opens with its own tactical and closes with its FCC callsign.
+
+```
+Bike 4, rider down in area C, KM7XYZ
+```
+
+**When a tactical call names the speaker:**
+
+| Transmission | Speaker | Why |
+|---|---|---|
+| "Bike 4, rider down in area C" | Bike 4 | opens with its own call |
+| "Net Control, Bike 4" | Bike 4 | calling pattern: called, then caller |
+| "Bike 4, Net Control" | Net Control | the same pattern, the other way round |
+| "Net Control, this is Bike 4" | Bike 4 | self-identification |
+| "This is Net Control, all stations" | Net Control | self-identification |
+
+**When it does not:**
+
+| Transmission | Result | Why |
+|---|---|---|
+| "Rider heading to Bike 4's area" | unmatched, *heard "Bike 4"* | a mention, not an opening |
+| "Bike 4, go ahead" | unmatched | `go ahead`, `stand by` and `say again` mark the opening call as the one being spoken to |
+| "Net Control, 8-7" | unmatched | the caller's own call was misheard, and net control at the opening is the station being called |
+| "Net Control, this is sweet" | unmatched | the same, after "this is" |
+| "Bike 3, rider down" with only Bike 4 on the roster | unmatched | numbers are matched exactly |
+
+**The FCC callsign wins.** It is the legal identification and comes last, so
+when the opening tactical and the closing callsign disagree ("Bike 4, go ahead,
+W6ABC"), the callsign is the speaker. A line identified by tactical alone shows
+*by tactical* on the dashboard.
+
+**Rendering is allowed, a different number is not.** "Bike 4", "bike four",
+"Bike-4", "Bike #4", "Bike Station 4" and "Bike4" all match. So do the two
+number homophones the engines were seen writing: "to"/"too" for 2 and
+"for"/"fore" for 4 ("Net control, sag to"). Nothing else is accepted.
+
+**Known hazards, measured on synthetic speech:**
+
+- **"Aid" is written as "8"** by both engines ("8-3", "81, 810"). A roster that
+  uses Aid stations will see most of those calls unmatched. Not fixed, because
+  accepting "8" would collide with every number on the net.
+- **Unusual words get misheard.** "SAG reception" came back as "Sagri section",
+  and "Bike 2" as "Spike 2" and "FY2". Those are safe failures (unmatched) but
+  frequent ones. Plain words make better tactical calls.
+- **Net control's replies without an ID.** "Bike 2, copy" from net control,
+  with no callsign, reads as Bike 2 speaking. Net control saying its own call
+  ("Bike 2, Net Control, copy") avoids it.
+
+A tactical call on two roster entries is ignored for both, with a warning at
+startup. A roster typo should cost unmatched lines, not wrong ones.
 
 ## How callsign matching works
 

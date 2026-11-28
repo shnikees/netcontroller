@@ -256,6 +256,69 @@
   #settings h2 { margin: 0; font-size: 1rem; }
   #settings .hint { font-size: 0.75rem; color: var(--muted); }
   #settingsBody { overflow-y: auto; padding: 0.5rem 1.1rem 2rem; }
+  #mapPanel {
+    position: fixed; top: 0; right: 0; bottom: 0; width: min(52rem, 100vw);
+    background: var(--panel); border-left: 1px solid var(--line);
+    box-shadow: -12px 0 40px rgba(0,0,0,0.5);
+    display: flex; flex-direction: column; z-index: 6;
+  }
+  #mapPanel[hidden] { display: none; }
+  #mapPanel header {
+    position: static; display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap;
+    padding: 0.9rem 1.1rem; border-bottom: 1px solid var(--line);
+  }
+  #mapPanel h2 { margin: 0; font-size: 1rem; }
+  #mapPanel .hint { font-size: 0.75rem; color: var(--muted); }
+  #mapPanel .hint.bad { color: #ff8a80; }
+  #mapView { flex: 1; min-height: 0; }
+  /* Phones ------------------------------------------------------------------
+     The desktop layout -- a 15rem roster sidebar beside a four-column table at
+     a 20px base size -- needs about 780px, so on a phone the whole page
+     scrolled sideways and the transcript column was a sliver. Here each line
+     becomes a card (time and station on top, transcript full width beneath),
+     the roster is a toggle rather than a permanent column, and the header is
+     packed to stay short, because it is sticky and every row of it is a row of
+     log you cannot see. */
+  .phone-only { display: none; }
+  @media (max-width: 760px) {
+    body { font-size: 16px; }
+    header { gap: 0.35rem 0.5rem; padding: 0.5rem 0.6rem; }
+    header h1, header .spacer, #exportBtn { display: none; }
+    header .status { font-size: 0.8rem; }
+    header button { padding: 0.3rem 0.55rem; font-size: 0.78rem; }
+    .phone-only { display: inline-block; }
+    #status { padding: 0.35rem 0.6rem; gap: 0.25rem 0.9rem; }
+
+    .layout { display: block; }
+    aside {
+      display: none; position: static; width: auto; max-height: 45vh;
+      border-right: 0; border-bottom: 1px solid var(--line); padding: 0.6rem;
+    }
+    body.show-roster aside { display: block; }
+
+    main { padding: 0 0.4rem 3rem; }
+    thead { display: none; }
+    table, tbody { display: block; }
+    tbody tr {
+      display: grid; grid-template-columns: auto 1fr auto;
+      column-gap: 0.6rem; align-items: baseline;
+      padding: 0.55rem 0.2rem; border-bottom: 1px solid var(--line);
+    }
+    tbody tr.hidden-source { display: none; }
+    td { border: 0; padding: 0; }
+    td.time { grid-column: 1; grid-row: 1; font-size: 0.8rem; }
+    td.call { grid-column: 2; grid-row: 1; white-space: normal; }
+    td.conf { grid-column: 3; grid-row: 1; font-size: 0.75rem; }
+    td.conf .bar { display: none; }
+    td.text { grid-column: 1 / -1; grid-row: 2; margin-top: 0.3rem; overflow-wrap: anywhere; }
+  }
+
+  .map-label {
+    background: rgba(13,16,23,0.85); color: #e8edf5; border: 1px solid #3a4352;
+    font-weight: 600; font-size: 0.75rem; padding: 1px 5px; box-shadow: none;
+  }
+  .map-label::before { display: none; }
+  .leaflet-container { background: #1b202a; font: inherit; }
   .setting-group {
     margin-top: 1.2rem; font-size: 0.72rem; text-transform: uppercase;
     letter-spacing: 0.08em; color: var(--muted);
@@ -290,6 +353,8 @@
   <button id="trafficBtn" hidden title="Show only transmissions that declared traffic">Traffic: 0</button>
   <button id="clearFilter" hidden>Clear filter</button>
   <button id="statusBtn" class="active" title="Show the health strip">Status</button>
+  <button id="rosterBtn" class="phone-only" title="Show the roster">Roster</button>
+  <button id="mapBtn" hidden title="Where stations are, from aprs.fi">Map</button>
   <button id="settingsBtn" title="Adjust settings without leaving the net">Settings</button>
   <button id="exportBtn">Export log</button>
 </header>
@@ -326,6 +391,16 @@
     <button id="settingsClose">Close</button>
   </header>
   <div id="settingsBody"></div>
+</div>
+<div id="mapPanel" hidden>
+  <header>
+    <h2>Map</h2>
+    <span class="hint" id="mapStatus">loading…</span>
+    <span class="spacer"></span>
+    <button id="mapFit" title="Zoom to every station">Fit</button>
+    <button id="mapClose">Close</button>
+  </header>
+  <div id="mapView"></div>
 </div>
 <script src="/static/app.js"></script>
 </body>

@@ -181,7 +181,11 @@ function callsignCellHTML(entry) {
     ? `<span class="corrected-mark">✓ corrected${entry.original_callsign ? ` from ${entry.original_callsign}` : ""}</span>`
     : entry.via_alias
       ? `<span class="corrected-mark">✓ learned</span>`
-      : "";
+      : entry.via_tactical
+        // Said so the reader knows this rests on the net's protocol -- the
+        // opening tactical call -- and not on an FCC callsign being heard.
+        ? `<span class="corrected-mark" title="Identified by tactical call only; no FCC callsign heard">by tactical</span>`
+        : "";
   return `<span class="call-text">${entry.matched_callsign}</span>${position}${name}${mark}`;
 }
 
@@ -550,6 +554,7 @@ async function loadHistory() {
   roster = data.roster;
   sources = data.sources || [];
   canAcknowledgeTraffic = data.acknowledge_traffic !== false;
+  document.getElementById("mapBtn").hidden = !data.map;
   if (entries.length === 0) {
     for (const entry of data.entries) addEntry(entry, false);
   }
@@ -558,17 +563,79 @@ async function loadHistory() {
   applyFilters();
 }
 
+/* Live connection ----------------------------------------------------------
+   Written for a phone on venue Wi-Fi, which is the hard case: the screen
+   sleeps, the browser freezes the page, the network drops and comes back, and
+   none of that reliably tells the page its socket is dead. Three rules:
+
+   - Never trust a quiet socket. Health is pushed every few seconds, so a
+     socket with nothing on it for STALE_MS is dead whatever it claims.
+   - Reconnect the moment there is reason to: the page becoming visible again,
+     the network coming back. Waiting out a backoff timer on wake is how a
+     phone shows a stale log for a minute.
+   - Never lose a line across a reconnect. The server re-sends its whole log
+     on connect; anything missed while away is added, anything corrected is
+     updated. An earlier version ignored that history whenever the page
+     already had lines, so whatever was said during a dropout never appeared. */
+
+const STALE_MS = 30000;
+let socket = null;
+let retryTimer = null;
+let attempts = 0;
+let lastMessageAt = 0;
+
+function reconcileHistory(incoming) {
+  if (entries.length === 0) {
+    for (const entry of incoming) addEntry(entry, false);
+    return;
+  }
+  // A different run of the server -- restarted, or a new session -- numbers
+  // its lines from the start again. Merging would paint new lines over old
+  // ones with the same id, so start clean instead.
+  const ours = entries[0];
+  const theirs = incoming[0];
+  if (!theirs || theirs.id !== ours.id || theirs.timestamp !== ours.timestamp) {
+    location.reload();
+    return;
+  }
+  const known = new Map(entries.map((e) => [e.id, e]));
+  let missed = 0;
+  for (const entry of incoming) {
+    const existing = known.get(entry.id);
+    if (!existing) {
+      addEntry(entry, true);
+      missed += 1;
+    } else if (JSON.stringify(existing) !== JSON.stringify(entry)) {
+      applyCorrection(entry);
+    }
+  }
+  if (missed) showToast(`Caught up ${missed} line${missed === 1 ? "" : "s"} from while disconnected`);
+}
+
+function scheduleReconnect(delay) {
+  clearTimeout(retryTimer);
+  retryTimer = setTimeout(connect, delay);
+}
+
 function connect() {
+  clearTimeout(retryTimer);
+  if (socket && (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING)) {
+    return;
+  }
   const proto = location.protocol === "https:" ? "wss" : "ws";
   const ws = new WebSocket(`${proto}://${location.host}/ws`);
+  socket = ws;
 
   ws.onopen = () => {
+    attempts = 0;
+    lastMessageAt = Date.now();
     dot.classList.add("live");
     conn.textContent = "live";
     // Keeps the socket from idling out behind a proxy.
     ws.pingTimer = setInterval(() => ws.readyState === 1 && ws.send("ping"), 20000);
   };
   ws.onmessage = (event) => {
+    lastMessageAt = Date.now();
     const msg = JSON.parse(event.data);
     if (msg.type === "entry") {
       addEntry(msg.entry, true);
@@ -577,22 +644,53 @@ function connect() {
     } else if (msg.type === "health") {
       renderHealth(msg.health);
     } else if (msg.type === "history") {
-      if (entries.length === 0) for (const entry of msg.entries) addEntry(entry, false);
-      renderHealth(msg.health);
+      reconcileHistory(msg.entries || []);
+      if (msg.health) renderHealth(msg.health);
     }
   };
   ws.onclose = () => {
     clearInterval(ws.pingTimer);
+    if (socket !== ws) return; // an older socket, already replaced
+    socket = null;
     dot.classList.remove("live");
-    conn.textContent = "reconnecting…";
+    attempts += 1;
+    conn.textContent = attempts > 1 ? `reconnecting… (try ${attempts})` : "reconnecting…";
     renderHealth({
       state: "error",
       issues: ["Lost the connection to the app — this log is not updating"],
     });
-    setTimeout(connect, 2000);
+    // Quick at first, then no slower than every five seconds: on race day a
+    // long backoff is just a longer stretch of looking at a stale log.
+    scheduleReconnect(Math.min(5000, 500 * 2 ** (attempts - 1)));
   };
   ws.onerror = () => ws.close();
 }
+
+// A frozen or half-dead socket: close it so onclose reconnects.
+setInterval(() => {
+  if (socket && socket.readyState === WebSocket.OPEN && Date.now() - lastMessageAt > STALE_MS) {
+    socket.close();
+  }
+}, 5000);
+
+function reconnectNow() {
+  if (socket && socket.readyState === WebSocket.OPEN && Date.now() - lastMessageAt < STALE_MS) return;
+  if (socket) {
+    const stale = socket;
+    socket = null;
+    stale.onclose = null;
+    clearInterval(stale.pingTimer);
+    try { stale.close(); } catch (_) { /* already gone */ }
+  }
+  attempts = 0;
+  connect();
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") reconnectNow();
+});
+window.addEventListener("online", reconnectNow);
+window.addEventListener("pageshow", (event) => { if (event.persisted) reconnectNow(); });
 
 loadHistory().then(connect);
 
@@ -873,9 +971,157 @@ function renderStatusStrip(health) {
   }
   if (system.rss_mb !== undefined) parts.push(stat("app", `${system.rss_mb} MB`));
 
-  const minutes = Math.floor((health.uptime_s || 0) / 60);
+  // The fleet snapshot did not carry uptime -- only each source did -- so this
+  // read 0 and showed "0m" for the whole net. Fall back to the longest-running
+  // source for servers that predate the fix in health.py.
+  const sourceUptimes = Object.values(health.sources || {}).map((s) => s.uptime_s || 0);
+  const uptime = health.uptime_s ?? Math.max(0, ...sourceUptimes);
+  const minutes = Math.floor(uptime / 60);
   parts.push(stat("up", minutes < 60 ? `${minutes}m` : `${Math.floor(minutes / 60)}h${minutes % 60}m`));
   parts.push(stat("lines", health.transcriptions || 0));
 
   statusStrip.innerHTML = parts.join("");
 }
+
+/* Map ----------------------------------------------------------------------
+   Where stations are, from aprs.fi via the server (aprs.py). The server holds
+   the API key and the cache; this only asks while the map is open and the page
+   is visible, because aprs.fi's terms allow lookups only when somebody is
+   actually looking. Leaflet is loaded on first open, so with the map off the
+   dashboard makes no request to the internet at all. */
+
+const mapBtn = document.getElementById("mapBtn");
+const mapPanel = document.getElementById("mapPanel");
+const mapStatus = document.getElementById("mapStatus");
+const LEAFLET = "https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/";
+let leafletMap = null;
+let mapMarkers = new Map();
+let mapTimer = null;
+let mapFitted = false;
+
+function loadLeaflet() {
+  if (window.L) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const css = document.createElement("link");
+    css.rel = "stylesheet";
+    css.href = LEAFLET + "leaflet.min.css";
+    document.head.appendChild(css);
+    const js = document.createElement("script");
+    js.src = LEAFLET + "leaflet.min.js";
+    js.onload = resolve;
+    js.onerror = () => reject(new Error("could not load the map library — is there internet?"));
+    document.head.appendChild(js);
+  });
+}
+
+function ageText(seconds) {
+  if (seconds < 90) return "just now";
+  const minutes = Math.round(seconds / 60);
+  return minutes < 90 ? `${minutes}m ago` : `${Math.round(minutes / 60)}h ago`;
+}
+
+function markerColour(ageS) {
+  // Fresh, getting old, stale: a position from half an hour ago is a guess.
+  return ageS < 600 ? "#6fb3ff" : ageS < 1800 ? "#ffcc66" : "#8d97a8";
+}
+
+function renderPositions(data) {
+  const now = Date.now() / 1000;
+  const seen = new Set();
+  for (const s of data.stations || []) {
+    seen.add(s.callsign);
+    const age = now - s.lasttime;
+    const label = s.tactical || s.callsign;
+    const lines = [
+      `<strong>${escapeHTML(label)}</strong>`,
+      `${escapeHTML(s.aprs_name)}${s.name ? " · " + escapeHTML(s.name) : ""}`,
+      s.position ? escapeHTML(s.position) : "",
+      `last heard ${ageText(age)}` + (s.speed_kmh ? ` · ${Math.round(s.speed_kmh * 0.621)} mph` : ""),
+      s.comment ? `<em>${escapeHTML(s.comment)}</em>` : "",
+    ].filter(Boolean);
+    let marker = mapMarkers.get(s.callsign);
+    if (!marker) {
+      marker = L.circleMarker([s.lat, s.lng], { radius: 8, weight: 2, fillOpacity: 0.85 })
+        .bindTooltip(escapeHTML(label), { permanent: true, direction: "right", className: "map-label", offset: [8, 0] })
+        .addTo(leafletMap);
+      mapMarkers.set(s.callsign, marker);
+    }
+    const colour = markerColour(age);
+    marker.setLatLng([s.lat, s.lng]).setStyle({ color: colour, fillColor: colour }).bindPopup(lines.join("<br>"));
+  }
+  for (const [callsign, marker] of mapMarkers) {
+    if (!seen.has(callsign)) { marker.remove(); mapMarkers.delete(callsign); }
+  }
+
+  const total = roster.length;
+  const when = data.updated ? ageText(now - data.updated) : "never";
+  mapStatus.textContent = data.error
+    ? `${data.error} — showing positions from ${when}`
+    : `${mapMarkers.size} of ${total} stations · updated ${when}`;
+  mapStatus.classList.toggle("bad", Boolean(data.error));
+  if (!mapFitted && mapMarkers.size) { fitMap(); mapFitted = true; }
+}
+
+function fitMap() {
+  if (!leafletMap || !mapMarkers.size) return;
+  const bounds = L.latLngBounds([...mapMarkers.values()].map((m) => m.getLatLng()));
+  leafletMap.fitBounds(bounds.pad(0.2), { maxZoom: 15 });
+}
+
+async function refreshPositions() {
+  clearTimeout(mapTimer);
+  if (mapPanel.hidden || document.visibilityState !== "visible") return;
+  let refreshS = 120;
+  try {
+    const res = await fetch("/api/positions");
+    const data = await res.json();
+    refreshS = data.refresh_s || refreshS;
+    renderPositions(data);
+  } catch (err) {
+    mapStatus.textContent = `could not reach the app: ${err.message}`;
+    mapStatus.classList.add("bad");
+  }
+  mapTimer = setTimeout(refreshPositions, refreshS * 1000);
+}
+
+async function openMap() {
+  mapPanel.hidden = false;
+  mapBtn.classList.add("active");
+  try {
+    await loadLeaflet();
+  } catch (err) {
+    mapStatus.textContent = err.message;
+    mapStatus.classList.add("bad");
+    return;
+  }
+  if (!leafletMap) {
+    leafletMap = L.map("mapView", { zoomControl: true }).setView([47.62, -122.33], 12);
+    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      maxZoom: 18,
+      attribution:
+        '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> · ' +
+        'positions: <a href="https://aprs.fi/">aprs.fi</a>',
+    }).addTo(leafletMap);
+  }
+  setTimeout(() => leafletMap.invalidateSize(), 0);
+  refreshPositions();
+}
+
+function closeMap() {
+  mapPanel.hidden = true;
+  mapBtn.classList.remove("active");
+  clearTimeout(mapTimer);
+}
+
+mapBtn.onclick = () => (mapPanel.hidden ? openMap() : closeMap());
+document.getElementById("mapClose").onclick = closeMap;
+document.getElementById("mapFit").onclick = fitMap;
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && !mapPanel.hidden) refreshPositions();
+});
+
+// Phones only: the roster is a toggle, not a permanent column.
+document.getElementById("rosterBtn").onclick = (event) => {
+  const showing = document.body.classList.toggle("show-roster");
+  event.currentTarget.classList.toggle("active", showing);
+};

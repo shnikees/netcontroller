@@ -444,6 +444,11 @@ class HealthFleet:
         )
         combined["spilled"] = max((s.spilled for s in per_source.values()), default=0)
         combined["capturing"] = any(s.capturing for s in per_source.values())
+        # The dashboard's "up" figure reads this. It was missing, so the strip
+        # showed "0m" however long the app had been running.
+        combined["uptime_s"] = round(
+            max((s.uptime_s for s in per_source.values()), default=0.0), 1
+        )
         combined["signal_rms"] = max(
             (s.signal_rms for s in per_source.values()), default=0.0
         )

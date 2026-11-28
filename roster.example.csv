@@ -1,14 +1,19 @@
-callsign,name,position,sources
+callsign,name,tactical,position,sources
 # Columns are read by name, so the order does not matter and any of them
 # except callsign can be left out. Lines starting with # are ignored.
+#
+# tactical is what the station is called on air -- Bike 4, SAG 2, Net Control.
+# Several spoken forms can be given separated by |. A tactical call names the
+# speaker only when it opens the transmission, follows "this is", or is the
+# second call of "Net Control, Bike 4". See docs/MATCHING.md.
 #
 # position is where the operator is posted -- on an event net the callsign
 # is how net control knows where a transmission came from.
 # sources is which receivers to expect them on, separated by ; or |.
-W6ABC,Alice,Net Control,Repeater
-K7XYZ,Bob,Turn 7,Repeater
-N5DEF,Carol,Mile 8,Repeater;Simplex
-KD9MNO,Dave,Medical 1,Simplex
-AA4PQ,Erin,Start/Finish,Simplex
-KJ6TUV,Frank,Sweep,
-N0GHI,Grace,Turn 12,
+W6ABC,Alice,Net Control|NCS,Start/Finish,Repeater
+K7XYZ,Bob,Bike 1,Turn 7,Repeater
+N5DEF,Carol,SAG 1,Mile 8,Repeater;Simplex
+KD9MNO,Dave,Medical 1,Medical tent,Simplex
+AA4PQ,Erin,Bike 2,Start/Finish,Simplex
+KJ6TUV,Frank,Sweep,Sweep,
+N0GHI,Grace,SAG 2,Turn 12,

@@ -155,7 +155,7 @@ class WhisperConfig:
     """Threads for CPU inference; 0 is the library default. Worth raising for a
     batch replay, where nothing competes for the machine."""
     bias_mode: str = "hotwords"
-    """How the roster reaches Whisper: "hotwords" or "prompt". Hotwords
+    """How the roster reaches Whisper: "hotwords", "prompt" or "none". Hotwords
     recovered more than twice as many callsigns on real net audio -- see
     stt_worker.SttWorker.bias_mode for the numbers."""
     condition_audio: bool = True
@@ -348,6 +348,40 @@ class LoggingConfig:
 
 
 @dataclass
+class AprsConfig:
+    """Station positions from aprs.fi, shown on the dashboard map.
+
+    Off by default: it needs the internet, which the rest of the app does not,
+    and an aprs.fi API key (free, from "My account" on aprs.fi). Set the key
+    with the NETSTT_APRS_API_KEY environment variable rather than in a file
+    that might be shared.
+
+    aprs.fi's terms shape how this works: positions are fetched only while a
+    dashboard has the map open, never in the background, at most once per
+    `refresh_s`, shared between every viewer, and never written to disk. See
+    aprs.py.
+    """
+
+    enabled: bool = False
+    api_key: str = ""
+    refresh_s: int = 120
+    """How often an open map asks for fresh positions. aprs.fi asks for "no
+    updates every minute on the background"; two minutes while somebody is
+    actually looking is within the spirit of that."""
+    ssids: list[str] = field(
+        default_factory=lambda: ["", "-1", "-5", "-7", "-8", "-9", "-10"]
+    )
+    """SSIDs to try for each roster callsign, because aprs.fi has no wildcard
+    search. An `aprs` column in the roster overrides this per station."""
+    max_age_min: int = 120
+    """Positions older than this are left off the map rather than shown as if
+    the station were still there."""
+    user_agent: str = "netcontroller/0.1 (+https://github.com/shnikees/netcontroller)"
+    """aprs.fi requires the client's name, version and a link to its home page
+    in the User-Agent. Point the link at your own copy if you run a fork."""
+
+
+@dataclass
 class Config:
     audio: AudioConfig = field(default_factory=AudioConfig)
     sources: list[SourceConfig] = field(default_factory=list)
@@ -364,6 +398,7 @@ class Config:
     buffering: BufferingConfig = field(default_factory=BufferingConfig)
     transcripts: TranscriptConfig = field(default_factory=TranscriptConfig)
     logging: LoggingConfig = field(default_factory=LoggingConfig)
+    aprs: AprsConfig = field(default_factory=AprsConfig)
     export_dir: str = "."
 
 
@@ -412,6 +447,7 @@ _SECTIONS = {
     "buffering": BufferingConfig,
     "transcripts": TranscriptConfig,
     "logging": LoggingConfig,
+    "aprs": AprsConfig,
 }
 
 

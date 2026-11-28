@@ -95,6 +95,7 @@ def create_app(
     config=None,
     on_setting=None,
     config_path: str | None = None,
+    positions=None,
 ) -> FastAPI:
     app = FastAPI(title="Ham Net STT")
     by_callsign = {e.callsign: e for e in roster}
@@ -129,6 +130,10 @@ def create_app(
                 "holding_traffic": store.holding_traffic(),
                 "acknowledge_traffic": acknowledge_traffic,
                 "sources": sources or [],
+                # Whether to offer the map. Saying so here, rather than having
+                # the page probe /api/positions, keeps a page load from ever
+                # costing an aprs.fi lookup.
+                "map": positions is not None,
             }
         )
 
@@ -308,6 +313,18 @@ def create_app(
             ", ".join(result["written"]) or "nothing",
         )
         return JSONResponse(result)
+
+    @app.get("/api/positions")
+    async def station_positions() -> JSONResponse:
+        """Where the roster's stations are, from aprs.fi, for the map.
+
+        Fetches only because a viewer asked -- aprs.fi's terms forbid
+        background polling -- and in a thread, because the lookup is a blocking
+        HTTPS call that must not stall the live log. See aprs.py.
+        """
+        if positions is None:
+            return JSONResponse({"enabled": False, "stations": []})
+        return JSONResponse(await asyncio.to_thread(positions.get))
 
     @app.get("/api/health")
     async def health_check() -> JSONResponse:

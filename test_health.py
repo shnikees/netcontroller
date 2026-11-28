@@ -362,3 +362,15 @@ def test_compute_is_empty_until_a_model_loads() -> None:
     fleet = HealthFleet()
     fleet.monitor("Main").capture_started()
     assert fleet.snapshot()["compute"] == {}
+
+
+def test_the_fleet_snapshot_carries_uptime() -> None:
+    """The dashboard's "up" figure reads the fleet's uptime_s. It used to exist
+    only per source, so the strip read "0m" for an entire net."""
+    from health import HealthFleet
+
+    fleet = HealthFleet()
+    fleet.monitor("Main")
+    snapshot = fleet.snapshot()
+    assert "uptime_s" in snapshot
+    assert snapshot["uptime_s"] >= 0.0

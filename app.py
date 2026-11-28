@@ -60,6 +60,7 @@ from hallucination import looks_hallucinated
 from health import ERROR, OK, WARNING, HealthFleet, HealthMonitor
 from logging_setup import setup_logging
 from resample import Resampler, describe
+import aprs
 import attendance as attendance_history
 import settings as settings_registry
 from server import Broadcaster, create_app
@@ -1055,6 +1056,32 @@ class Pipeline:
             min_segment_ms=self.config.split.min_segment_ms,
         )
 
+    def _identify(self, text: str) -> MatchResult:
+        """Who sent this transmission: FCC callsign first, tactical call second.
+
+        The FCC callsign wins whenever it matched. It is the legal
+        identification and, on an event net, the protocol puts it last -- after
+        the tactical call has been used to open. So when the two disagree the
+        tactical call is the one that was misheard, or was naming the station
+        being addressed ("Aid 3, go ahead, <net control's callsign>").
+
+        The tactical call fills in where no FCC callsign matched, which on a
+        busy event net is most of the time: the callsign is often clipped,
+        mumbled or left off between ten-minute IDs.
+        """
+        fcc = self.matcher.match(text)
+        if fcc.matched:
+            return fcc
+        tactical = self.matcher.match_tactical(text)
+        if tactical.matched:
+            return tactical
+        # Neither identified anybody. Show whichever explains more: a
+        # near-miss callsign the operator can recognise, else the tactical call
+        # that was mentioned without being in a speaker position.
+        if fcc.candidate is None and tactical.candidate is not None:
+            return tactical
+        return fcc
+
     def _log_transmission(
         self,
         clip,
@@ -1065,7 +1092,7 @@ class Pipeline:
         echo_reason: str = "",
     ) -> None:
         started_at = clip_started_at + timedelta(milliseconds=segment.start_offset_ms)
-        result = self.matcher.match(segment.text)
+        result = self._identify(segment.text)
         if echo_reason:
             # The transcript is still logged -- an operator may recognise
             # something in it -- but no station is named on the strength of it.
@@ -1092,6 +1119,7 @@ class Pipeline:
             candidate=result.candidate,
             unmatched_reason=result.reason,
             via_alias=result.via_alias,
+            via_tactical=result.via_tactical,
             late=late,
             source=clip.source if self.multi_source else "",
         )
@@ -1305,6 +1333,7 @@ async def run(
         acknowledge_traffic=config.traffic.detect and config.traffic.acknowledge,
         config=config,
         config_path=str(config_path) if config_path else None,
+        positions=aprs.from_config(config, roster),
     )
 
     pipeline = Pipeline(

@@ -29,11 +29,14 @@ Each stage is separately testable; see test_callsign_match.py.
 from __future__ import annotations
 
 import csv
+import logging
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from rapidfuzz import fuzz, process
+
+log = logging.getLogger(__name__)
 
 # --------------------------------------------------------------------------
 # Phonetic + digit vocabulary
@@ -222,6 +225,15 @@ class RosterEntry:
     With 40-100 stations across two frequencies, no single prompt can bias
     Whisper toward all of them -- see CallsignMatcher.bias_terms.
     """
+    tactical: str = ""
+    """The tactical call this station answers to on the net -- "Aid 3", "Net
+    Control". On an event net it is said far more often than the FCC callsign,
+    so it is how most transmissions identify themselves. See
+    CallsignMatcher.match_tactical for when it is trusted as the speaker."""
+    aprs: str = ""
+    """Exact APRS names to look this station up by on aprs.fi -- "W6ABC-9",
+    or several separated by |. Empty means try the callsign with the usual
+    SSIDs (see config.AprsConfig.ssids)."""
 
     def on_source(self, source: str) -> bool:
         return not self.sources or not source or source in self.sources
@@ -245,6 +257,10 @@ class MatchResult:
     """Why an unmatched result was rejected: no_candidate/below_threshold/ambiguous."""
     via_alias: bool = False
     """True when an operator correction, not fuzzy matching, produced this."""
+    via_tactical: bool = False
+    """True when the station was identified by its tactical call alone, with no
+    FCC callsign to confirm it. Shown on the dashboard, because it rests on the
+    net's protocol being followed rather than on a callsign being heard."""
     start: int = -1
     end: int = -1
     """Where in the raw transcript this callsign was heard; -1 when unknown."""
@@ -321,6 +337,8 @@ def load_roster(path: str | Path) -> list[RosterEntry]:
                     name=field("name"),
                     position=field("position"),
                     sources=sources,
+                    tactical=field("tactical") or field("tac"),
+                    aprs=field("aprs"),
                 )
             )
     return entries
@@ -738,6 +756,189 @@ def extract_candidates(normalized: str) -> list[str]:
 
 
 # --------------------------------------------------------------------------
+# Tactical calls
+#
+# Kept separate from callsign matching on purpose. A callsign is matched
+# fuzzily, because the model mangles it in structured ways. A tactical call is
+# matched *exactly*, modulo how it is written: "Aid 3" vs "Aid 7" is one
+# character apart, and a fuzzy score would happily confuse them. The only
+# looseness allowed is rendering -- "Aid three", "Aid-3", "Aid Station 3" --
+# never a different number.
+# --------------------------------------------------------------------------
+
+_NUMBER_WORDS = {
+    0: "zero", 1: "one", 2: "two", 3: "three", 4: "four", 5: "five", 6: "six",
+    7: "seven", 8: "eight", 9: "nine", 10: "ten", 11: "eleven", 12: "twelve",
+    13: "thirteen", 14: "fourteen", 15: "fifteen", 16: "sixteen",
+    17: "seventeen", 18: "eighteen", 19: "nineteen", 20: "twenty",
+}
+
+_BEFORE_NUMBER = r"[\s\-#.,]*(?:(?:station|number|no)\b[\s\-#.,]*)?"
+"""What may sit between a word and the number after it: "Aid 3", "Aid-3",
+"Aid #3", "Aid Station 3", "Aid number 3"."""
+
+_LEADING_FILLER = {"uh", "um", "er", "ah", "okay", "ok", "so", "and", "yeah",
+                   "this", "is"}
+"""Words allowed before a tactical call that still count as opening the
+transmission. Includes "this is", so "This is Aid 3" opens with Aid 3."""
+
+_CALLING_GAP_RE = re.compile(r"^[\s,.;:!\-]*(?:this\s+is[\s,.;:!\-]*)?$", re.I)
+"""What may separate two calls in the calling pattern: "Net Control, Aid 3",
+"Net Control this is Aid 3"."""
+
+_SELF_ID_BEFORE_RE = re.compile(r"\bthis(?:\s+is|'s)[\s,.;:!\-]*$", re.I)
+_SELF_ID_AFTER_RE = re.compile(r"^[\s,.;:!\-]*(?:checking\s+in|calling)\b", re.I)
+"""Self-identification anywhere in a transmission. "from Aid 3" is deliberately
+absent -- "runner from Aid 3 just arrived" is a mention, not an ID -- and so is
+a bare "here" outside the opening, which turns up in ordinary sentences."""
+
+_OPENING_HERE_RE = re.compile(r"^[\s,.;:!\-]*here\b", re.I)
+""""Net Control here" -- self-identification, but only trusted at the opening."""
+
+_ADDRESSED_AFTER_RE = re.compile(
+    r"^[\s,.;:!\-]*(?:go\s+ahead|stand\s*by|say\s+again|this\s+is)\b", re.I
+)
+"""What follows an opening call when that call is the station being *spoken
+to*. "Bike 2, go ahead" and "SAG 1, stand by" are net control talking. "Net
+Control, this is <something not on the roster>" is a caller whose own call was
+misheard -- the opening call is still the addressee, and the speaker is unknown.
+Each of these turned a would-be wrong attribution into an unmatched line on
+synthetic test audio."""
+
+_HUB_FORMS = {"net control", "ncs", "net control station"}
+"""Tactical calls for the hub of the net. On a hub-and-spoke net the hub is
+*addressed* at the opening of most transmissions -- "Net Control, Bike 4" -- and
+when the caller's own call is misheard ("Net Control, bike for") the hub is all
+that is left at the front. Treating it as the speaker there logged net control
+for three of ten synthetic test lines. So the hub is only the speaker when it
+says so: "this is Net Control", "Net Control here", or as the second call of a
+calling pattern ("Bike 2, Net Control")."""
+
+_NUMBER_HOMOPHONES = {2: ("to", "too"), 4: ("for", "fore")}
+"""How a number after a tactical word gets written by an engine that heard it
+correctly but chose the wrong spelling. Measured, not guessed: Parakeet wrote
+"Net control, sag to" for SAG 2 and "bike for" for Bike 4 on synthetic test
+audio. Only the two observed are included. A homophone only counts inside a
+tactical pattern -- "sag to", never a bare "to" -- and a mid-sentence "bike to
+the start" is at worst a mention, which never names a speaker."""
+
+_WORD_RE = re.compile(r"[a-z0-9']+", re.I)
+
+
+def _tactical_regex(tactical: str) -> re.Pattern | None:
+    tokens = re.findall(r"[A-Za-z]+|\d+", tactical)
+    if not tokens:
+        return None
+    parts: list[str] = []
+    for index, token in enumerate(tokens):
+        if token.isdigit():
+            number = int(token)
+            alternatives = [str(number)]
+            if number in _NUMBER_WORDS:
+                alternatives.append(_NUMBER_WORDS[number])
+            alternatives.extend(_NUMBER_HOMOPHONES.get(number, ()))
+            piece = "(?:" + "|".join(alternatives) + ")"
+            separator = _BEFORE_NUMBER
+        else:
+            piece = re.escape(token.lower())
+            separator = r"[\s\-]*"
+        if index:
+            parts.append(separator)
+        parts.append(piece)
+    return re.compile(r"(?<![a-z0-9])" + "".join(parts) + r"(?![a-z0-9])", re.I)
+
+
+def _tactical_patterns(roster: list[RosterEntry]) -> list[tuple[RosterEntry, re.Pattern]]:
+    """One compiled pattern per spoken form, for stations that have a tactical.
+
+    Several forms may be given, separated by ";" or "|" as in `sources` --
+    "Net Control|NCS". A form claimed by two stations is dropped for both:
+    there is no right answer to which of them said it, and a roster typo
+    should cost an unmatched line, not a wrong one.
+    """
+    claimed: dict[str, list[RosterEntry]] = {}
+    for entry in roster:
+        for form in re.split(r"[;|]", entry.tactical or ""):
+            key = " ".join(re.findall(r"[a-z]+|\d+", form.lower()))
+            if key:
+                claimed.setdefault(key, []).append(entry)
+
+    patterns = []
+    for key, entries in claimed.items():
+        if len(entries) > 1:
+            log.warning(
+                "Tactical call %r is on %d roster entries (%s); ignoring it for all "
+                "of them", key, len(entries), ", ".join(e.callsign for e in entries),
+            )
+            continue
+        pattern = _tactical_regex(key)
+        if pattern is not None:
+            patterns.append((entries[0], pattern))
+    return patterns
+
+
+def _tactical_mentions(text: str, patterns) -> list[tuple[RosterEntry, int, int]]:
+    """Every tactical call in `text`, in order, longest first where they overlap
+    -- so "Aid 1 North" is not also read as "Aid 1"."""
+    found = []
+    for entry, pattern in patterns:
+        for match in pattern.finditer(text):
+            found.append((entry, match.start(), match.end()))
+    found.sort(key=lambda item: (item[1], -(item[2] - item[1])))
+    kept: list[tuple[RosterEntry, int, int]] = []
+    for item in found:
+        if kept and item[1] < kept[-1][2]:
+            continue
+        kept.append(item)
+    return kept
+
+
+def _is_hub(entry: RosterEntry) -> bool:
+    forms = {
+        " ".join(re.findall(r"[a-z]+|\d+", form.lower()))
+        for form in re.split(r"[;|]", entry.tactical or "")
+    }
+    return bool(forms & _HUB_FORMS)
+
+
+def _tactical_speakers(text: str, mentions) -> list[tuple[RosterEntry, int, int]]:
+    """The mentions that sit in a speaker position under the net's protocol."""
+    speakers = []
+    first = mentions[0]
+    before = [w.lower() for w in _WORD_RE.findall(text[: first[1]])]
+    if all(word in _LEADING_FILLER for word in before):
+        # The opening call. If more calls follow straight on, this is the
+        # calling pattern and the speaker is the last of them.
+        chain = [first]
+        for mention in mentions[1:]:
+            if not _CALLING_GAP_RE.match(text[chain[-1][2] : mention[1]]):
+                break
+            chain.append(mention)
+        distinct = [m for i, m in enumerate(chain) if i == 0 or m[0] is not chain[i - 1][0]]
+        if len(distinct) > 1:
+            speakers.append(distinct[-1])
+        else:
+            after = text[first[2] :]
+            said_this_is = bool(_SELF_ID_BEFORE_RE.search(text[: first[1]]))
+            said_here = bool(_OPENING_HERE_RE.match(after))
+            if said_this_is or said_here:
+                speakers.append(first)
+            elif _ADDRESSED_AFTER_RE.match(after):
+                pass  # the opening call is being spoken to
+            elif not _is_hub(first[0]):
+                # The protocol case: a field station opening with its own call.
+                speakers.append(first)
+
+    for mention in mentions:
+        entry, start, end = mention
+        if _SELF_ID_BEFORE_RE.search(text[max(0, start - 20) : start]) or (
+            _SELF_ID_AFTER_RE.match(text[end:])
+        ):
+            speakers.append(mention)
+    return speakers
+
+
+# --------------------------------------------------------------------------
 # Matching
 # --------------------------------------------------------------------------
 
@@ -760,12 +961,14 @@ class CallsignMatcher:
     aliases: dict[str, str] = field(default_factory=dict)
     """Learned candidate -> callsign corrections, e.g. {"E3Z": "K7XYZ"}."""
     _by_callsign: dict[str, RosterEntry] = field(init=False, repr=False)
+    _tactical_patterns: list = field(init=False, repr=False, default_factory=list)
 
     MIN_ALIAS_LENGTH = 3
     """Shorter candidates carry too little signal to key a correction on."""
 
     def __post_init__(self) -> None:
         self._by_callsign = {e.callsign: e for e in self.roster}
+        self._tactical_patterns = _tactical_patterns(self.roster)
         # Drop aliases pointing at stations no longer on the roster; a stale
         # alias would silently resurrect a callsign the operator removed.
         self.aliases = {
@@ -901,6 +1104,65 @@ class CallsignMatcher:
             result.end = token.end
             results.append(result)
         return results
+
+    def match_tactical(self, text: str) -> MatchResult:
+        """Who is speaking, judged by tactical calls under the net's protocol.
+
+        The protocol on an event net: a field station opens with its own
+        tactical call and closes with its FCC callsign -- "Aid 3, runner 214
+        through at 9:42, KJ7RAB". So a tactical call is trusted as the *speaker*
+        only where the protocol puts one:
+
+        - **At the very start of the transmission.** "Aid 3, runner through."
+        - **Second of two back-to-back calls at the start**, which is the
+          calling pattern: "Net Control, Aid 3" is Aid 3 calling net control.
+          The first call is the station being addressed.
+        - **After a self-identification** anywhere: "this is Aid 3", "Aid 3
+          here", "Aid 3 checking in".
+
+        A tactical call anywhere else -- "runner heading to Aid 4" -- is a
+        mention, and is reported as the candidate without being assigned. This
+        is the asymmetry the whole matcher is built on: an unmatched line sends
+        somebody to read it, a wrong one puts a station where they never were.
+
+        The case this cannot get right is a station *addressed* at the start
+        without a second call: net control answering "Aid 3, go ahead" reads,
+        under the field-station protocol, as Aid 3 speaking. The FCC callsign
+        is the guard -- see app.py, where a matched FCC callsign overrules a
+        tactical one -- so it holds as long as net control IDs too.
+        """
+        if not self._tactical_patterns:
+            return MatchResult(matched=False, reason="no_candidate")
+        mentions = _tactical_mentions(text, self._tactical_patterns)
+        if not mentions:
+            return MatchResult(matched=False, reason="no_candidate")
+
+        speakers = {
+            entry.callsign: (entry, start, end)
+            for entry, start, end in _tactical_speakers(text, mentions)
+        }
+        if len(speakers) == 1:
+            entry, start, end = next(iter(speakers.values()))
+            return MatchResult(
+                matched=True,
+                callsign=entry.callsign,
+                name=entry.name,
+                position=entry.position,
+                score=100.0,
+                candidate=entry.tactical,
+                via_tactical=True,
+                start=start,
+                end=end,
+            )
+
+        first = mentions[0][0]
+        return MatchResult(
+            matched=False,
+            candidate=first.tactical,
+            # Two different stations both in a speaker position is a protocol
+            # breach or a transcription error; either way, not ours to settle.
+            reason="tactical_conflict" if speakers else "tactical_mention_only",
+        )
 
     def match(self, text: str) -> MatchResult:
         normalized = normalize(text)

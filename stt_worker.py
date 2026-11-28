@@ -86,7 +86,8 @@ class SttWorker:
     """How the roster is given to Whisper.
 
     "prompt" seeds the decoder with a sentence naming the stations; "hotwords"
-    hands faster-whisper the terms directly. Measured over 2010 transmissions
+    hands faster-whisper the terms directly; "none" gives it nothing, which is
+    the only setting that cannot echo the roster back. Measured over 2010 transmissions
     from three live nets, against three callsigns confirmed by a member of the
     net and scored only on matches that survived `hallucination.py`:
 
@@ -186,6 +187,13 @@ class SttWorker:
         One entry point so the caller does not have to know which it is, and so
         the two can never drift apart on token budgeting.
         """
+        if self.bias_mode == "none":
+            # No bias at all: nothing for the model to recite back. Worth it
+            # when stations identify by tactical call, which needs no biasing
+            # to be matched -- see docs/HARDWARE.md for what hotwords cost.
+            self.prompt_terms_used = 0
+            self.prompt_terms_offered = len(terms)
+            return ""
         return (
             self.build_hotwords(terms)
             if self.bias_mode == "hotwords"
