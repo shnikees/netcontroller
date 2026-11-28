@@ -1008,6 +1008,38 @@ let mapMarkers = new Map();
 let mapTimer = null;
 let mapFitted = false;
 let courseBounds = null;
+
+/* Stop labels: "auto" decides by zoom, "all" and "off" are the operator's
+   call. Remembered per device -- a phone and a laptop want different things --
+   and only as a convenience: if storage is unavailable it is simply "auto". */
+const LABEL_MODES = ["auto", "all", "off"];
+let labelMode = "auto";
+try {
+  const saved = localStorage.getItem("mapLabels");
+  if (LABEL_MODES.includes(saved)) labelMode = saved;
+} catch (_) { /* private mode or blocked storage */ }
+
+function applyLabels() {
+  const button = document.getElementById("mapLabels");
+  if (button) {
+    button.textContent = `Labels: ${labelMode}`;
+    button.classList.toggle("active", labelMode !== "auto");
+  }
+  if (!leafletMap) return;
+  const box = leafletMap.getContainer().classList;
+  const zoom = leafletMap.getZoom();
+  box.toggle("labels-none", labelMode === "off");
+  // In auto, 12.5: a laptop frames the course at about 12.75 and has room for
+  // the water labels; a phone frames it lower, where they would pile up.
+  box.toggle("water-labels-off", labelMode === "auto" && zoom < 12.5);
+  box.toggle("zoom-lt-14", labelMode === "auto" && zoom < 14);
+}
+
+function cycleLabels() {
+  labelMode = LABEL_MODES[(LABEL_MODES.indexOf(labelMode) + 1) % LABEL_MODES.length];
+  try { localStorage.setItem("mapLabels", labelMode); } catch (_) { /* fine */ }
+  applyLabels();
+}
 let courseLoaded = false;
 
 /* The event's course, from tools/fetch_caltopo.py via /api/course. Each
@@ -1040,19 +1072,29 @@ async function loadCourse() {
     const colour = p.colour || "#6fb3ff";
     if (feature.geometry.type === "Point") {
       const [lng, lat] = feature.geometry.coordinates;
-      all.push([lat, lng]);
       const small = /MPs$/.test(p.layer) || p.layer === "Seattle PD";
+      // Which labels show at which zoom: medical always (eight of them, and
+      // what dispatch is about), water from 12.5, the rest from 14. Hiding
+      // everything below 14 made the stops look like they had vanished.
+      const labelClass =
+        p.layer === "Medical" ? "medical-label"
+        : p.layer === "Water" ? "water-label"
+        : p.layer === "Landmarks" ? "landmark-label"
+        : "minor-label";
       const marker = L.circleMarker([lat, lng], {
-        radius: small ? 3 : 6, weight: 1, color: "#0d1017",
+        radius: small ? 3 : 7, weight: 1.5, color: "#0d1017",
         fillColor: colour, fillOpacity: 0.95,
       }).bindTooltip(escapeHTML(p.title), {
         permanent: p.layer !== "Seattle PD", direction: "top",
-        className: `map-label course-label${p.layer === "Medical" ? " medical-label" : ""}`,
-        offset: [0, -4],
+        className: `map-label course-label ${labelClass}`,
+        offset: [0, -5],
       });
-      if (p.description) {
-        marker.bindPopup(`<strong>${escapeHTML(p.title)}</strong><br>${escapeHTML(p.description)}`);
-      }
+      // Every stop answers a tap, labelled or not -- at overview zoom the
+      // water labels are hidden, and an unexplained dot is no help.
+      marker.bindPopup(
+        `<strong>${escapeHTML(p.title)}</strong>` +
+        (p.description ? `<br>${escapeHTML(p.description)}` : "")
+      );
       entry.group.addLayer(marker);
     } else {
       const sector = p.layer === "Sectors";
@@ -1061,6 +1103,7 @@ async function loadCourse() {
       });
       entry.group.addLayer(line);
       const coords = feature.geometry.type === "LineString" ? feature.geometry.coordinates : [];
+      // The event area is the route itself; markers all sit along it.
       for (const [lng, lat] of coords) all.push([lat, lng]);
       if (sector && coords.length) {
         const [lng, lat] = coords[Math.floor(coords.length / 2)];
@@ -1080,10 +1123,8 @@ async function loadCourse() {
   L.control.layers(null, overlays, { collapsed: true, position: "topright" }).addTo(leafletMap);
   // Station labels only once zoomed in: across the whole course on a phone
   // they pile into an unreadable stack. Sector labels and live stations stay.
-  const labelZoom = () =>
-    leafletMap.getContainer().classList.toggle("labels-off", leafletMap.getZoom() < 14);
-  leafletMap.on("zoomend", labelZoom);
-  labelZoom();
+  leafletMap.on("zoomend", applyLabels);
+  applyLabels();
   if (all.length) {
     courseBounds = L.latLngBounds(all);
     fitMap();
@@ -1199,7 +1240,10 @@ async function openMap() {
     return;
   }
   if (!leafletMap) {
-    leafletMap = L.map("mapView", { zoomControl: true }).setView([47.62, -122.33], 12);
+    // Quarter-step zoom: with whole steps only, a course a little too wide
+    // for a phone at one level dropped a whole level and filled a third of
+    // the screen.
+    leafletMap = L.map("mapView", { zoomControl: true, zoomSnap: 0.25 }).setView([47.62, -122.33], 12);
     L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
       maxZoom: 18,
       attribution:
@@ -1221,6 +1265,8 @@ function closeMap() {
 mapBtn.onclick = () => (mapPanel.hidden ? openMap() : closeMap());
 document.getElementById("mapClose").onclick = closeMap;
 document.getElementById("mapFit").onclick = fitMap;
+document.getElementById("mapLabels").onclick = cycleLabels;
+applyLabels();
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible" && !mapPanel.hidden) refreshPositions();
 });

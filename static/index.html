@@ -326,7 +326,9 @@
   .leaflet-tooltip.aprs-label {
     background: var(--accent); color: #0d1017; border-color: var(--accent); font-size: 0.8rem;
   }
-  .labels-off .leaflet-tooltip.course-label { display: none; }
+  .labels-none .leaflet-tooltip.course-label,
+  .water-labels-off .leaflet-tooltip.water-label,
+  .zoom-lt-14 .leaflet-tooltip.minor-label { display: none; }
   .leaflet-control-layers { background: var(--panel); color: var(--text); border: 1px solid var(--line); }
   .leaflet-container { background: #1b202a; font: inherit; }
   .setting-group {
@@ -407,7 +409,8 @@
     <h2>Map</h2>
     <span class="hint" id="mapStatus">loading…</span>
     <span class="spacer"></span>
-    <button id="mapFit" title="Zoom to every station">Fit</button>
+    <button id="mapLabels" title="Stop labels: auto by zoom, all, or off">Labels: auto</button>
+    <button id="mapFit" title="Zoom to the course">Fit</button>
     <button id="mapClose">Close</button>
   </header>
   <div id="mapView"></div>
