@@ -98,6 +98,8 @@ class Positions:
         """Every APRS name to query, mapped to the roster entry it belongs to."""
         wanted: dict[str, RosterEntry] = {}
         for entry in self.roster:
+            if (entry.aprs or "").strip() == "-":
+                continue  # known not to be on APRS: asking costs aprs.fi a lookup for nothing
             exact = [n.strip().upper() for n in (entry.aprs or "").split("|") if n.strip()]
             for name in exact or [f"{entry.callsign}{ssid}" for ssid in self.ssids]:
                 wanted.setdefault(name, entry)

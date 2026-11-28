@@ -214,3 +214,10 @@ def test_the_endpoint_says_disabled_without_positions() -> None:
     client = TestClient(create_app(TranscriptStore(), ROSTER, Broadcaster()))
     assert client.get("/api/history").json()["map"] is False
     assert client.get("/api/positions").json() == {"enabled": False, "stations": []}
+
+
+def test_a_dash_means_not_on_aprs() -> None:
+    """Command staff who do not beacon should not cost aprs.fi a lookup."""
+    roster = ROSTER + [RosterEntry("K7ZZZ", tactical="Incident Command", aprs="-")]
+    names = positions(roster, FakeAprs({})).names()
+    assert not any(e.callsign == "K7ZZZ" for e in names.values())

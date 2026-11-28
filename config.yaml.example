@@ -337,7 +337,8 @@ export_dir: .
 # Positions are fetched only while somebody has the map open, at most every
 # refresh_s, shared by every viewer, and never stored -- aprs.fi's terms ask
 # for exactly that. A roster `aprs` column (e.g. N7XYZ-9) names a station's
-# APRS callsign exactly; otherwise each callsign is tried with the ssids below.
+# APRS callsign exactly, and "-" marks a station that is not on APRS at all;
+# otherwise each callsign is tried with the ssids below.
 aprs:
   enabled: false
   refresh_s: 120

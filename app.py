@@ -37,6 +37,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+import re
 import queue
 import signal
 import sys
@@ -74,6 +75,20 @@ import voice_onnx
 from voice_id import EnrolmentAudio, VoiceProfiles
 
 log = logging.getLogger("net-stt")
+
+BLIP_WORDS = frozenset({"yeah", "uh", "um", "hmm", "mm", "ah", "oh"})
+"""What a short burst of non-speech -- a courtesy tone, a kerchunk -- comes back
+as. Measured, not guessed: Parakeet wrote a lone "Yeah." for 35 such clips in
+one hour of a live net. Deliberately excludes real acknowledgments like "copy"
+and "roger", which are short too."""
+
+
+def _is_blip(text: str, duration_ms: float, max_ms: int) -> bool:
+    """A short clip whose whole transcript is a filler sound."""
+    if not max_ms or duration_ms > max_ms:
+        return False
+    words = re.findall(r"[a-z']+", text.lower())
+    return 0 < len(words) <= 2 and all(word in BLIP_WORDS for word in words)
 
 
 def build_engine(config):
@@ -551,6 +566,17 @@ class Pipeline:
         if self._stt_thread is not None:
             self._stt_thread.join(timeout=5)
 
+    def stop_capture(self) -> None:
+        """Stop taking in audio, leaving transcription running.
+
+        Shutdown has to do this before it drains. Draining while still
+        capturing never converges on a busy channel: on 2026-11-27, with the
+        squelch open on a live net, new clips kept arriving, the 30 s drain ran
+        out, and the app exited with 4 clips still queued in memory.
+        """
+        for source in self.sources:
+            source.stop()
+
     def drain(self, timeout: float = 30.0) -> int:
         """Wait for the backlog to finish. Used at shutdown so a spilled clip
         still makes it into the exported log."""
@@ -999,6 +1025,16 @@ class Pipeline:
         if not transcription.text:
             log.debug("Empty transcription for %.1fs clip", clip.duration_ms / 1000)
             return
+        if _is_blip(transcription.text, clip.duration_ms, self.config.vad.blip_max_ms):
+            # Logged, not silent: if a real station ever gets eaten by this,
+            # the log file is where somebody will look.
+            log.info(
+                "Ignored a %.1fs blip transcribed as %r -- most likely a "
+                "courtesy tone or a kerchunk",
+                clip.duration_ms / 1000,
+                transcription.text,
+            )
+            return
 
         # Did the model just read the prompt back? Checked once, on the whole
         # transcript, because the signals are properties of the clip rather than
@@ -1423,12 +1459,17 @@ async def run(
                 await asyncio.sleep(0.2)
     finally:
         watch.cancel()
+        pipeline.stop_capture()
         remaining = pipeline.drain(timeout=config.buffering.drain_timeout_s)
         if remaining:
+            # Said plainly. This used to claim the clips "stay in" the spill
+            # folder, which was false twice over: clips still in memory are
+            # simply dropped, and the spill folder is cleared on the next start.
             log.warning(
-                "Shutting down with %d clip(s) still untranscribed; they stay in %s",
+                "Shutting down with %d clip(s) still untranscribed after %.0fs; "
+                "they will not be in the log",
                 remaining,
-                config.buffering.spill_dir,
+                config.buffering.drain_timeout_s,
             )
         pipeline.stop()
         if session is not None:

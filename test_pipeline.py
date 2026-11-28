@@ -686,3 +686,51 @@ def test_batch_mode_binds_no_port() -> None:
     assert 'if serving else "127.0.0.1"' in block
     assert "if serving else 0" in block
     assert "if serving:\n            await server.serve()" in source
+
+
+# -- courtesy tones and kerchunks -------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text, ms, dropped",
+    [
+        ("Yeah.", 600, True),        # 35 of these in one hour of a live PSRG net
+        ("Uh", 900, True),
+        ("Yeah, yeah.", 1000, True),
+        ("Yeah.", 2500, False),      # too long to be a tone
+        ("Copy.", 600, False),       # a real acknowledgment
+        ("Roger.", 700, False),
+        ("Bike 4.", 800, False),     # short, but identifies a station
+        ("Yeah, Bike 4 here.", 1000, False),
+        ("", 600, False),            # empty is handled elsewhere
+    ],
+)
+def test_short_filler_clips_are_treated_as_blips(text, ms, dropped) -> None:
+    import app
+
+    assert app._is_blip(text, ms, 1200) is dropped
+
+
+def test_the_blip_filter_can_be_turned_off() -> None:
+    import app
+
+    assert app._is_blip("Yeah.", 600, 0) is False
+
+
+# -- shutdown ---------------------------------------------------------------
+
+
+def test_stopping_capture_leaves_transcription_running() -> None:
+    """Shutdown stops the receivers, then drains. Draining while still
+    capturing never converged on a busy channel and dropped clips."""
+    import app
+    from types import SimpleNamespace
+
+    stopped = []
+    fake = SimpleNamespace(
+        sources=[SimpleNamespace(stop=lambda n=n: stopped.append(n)) for n in ("A", "B")],
+        _stop=threading.Event(),
+    )
+    app.Pipeline.stop_capture(fake)
+    assert stopped == ["A", "B"]
+    assert not fake._stop.is_set()

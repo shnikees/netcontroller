@@ -114,6 +114,13 @@ class VadConfig:
     only if it also sits this far above the tracked noise floor. Self-disabling
     on a squelched receiver, whose floor is near zero -- see vad_segmenter."""
     gate_min_floor: float = 300.0
+    blip_max_ms: int = 1200
+    """Drop a clip this short or shorter whose whole transcript is a filler
+    sound ("Yeah.", "Uh"). On a live repeater the courtesy tone after every
+    over and the odd kerchunk come back as exactly that: 35 of 90 lines from a
+    PSRG net on 2026-11-27 were a lone "Yeah." of 0.5-1.0 s. A real one-word
+    "Yeah" is lost too, which costs nothing -- it identifies nobody. 0
+    disables."""
 
 
 @dataclass
