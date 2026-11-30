@@ -87,6 +87,41 @@ class SessionWriter:
         self.entries_written = 0
         self._failed = False
 
+    @property
+    def audio_dir(self) -> Path | None:
+        """Each transmission's audio, beside the log: net-<name>-audio/<id>.wav."""
+        if self.jsonl_path is None:
+            return None
+        return self.jsonl_path.with_name(self.jsonl_path.stem + "-audio")
+
+    def save_audio(self, entry_id: int, samples, rate: int = 16000) -> Path | None:
+        """Keep what was actually heard, so a garbled line can be listened to.
+
+        Never raises: losing a clip costs the replay button, never the log."""
+        directory = self.audio_dir
+        if directory is None or samples is None or self._failed:
+            return None
+        try:
+            import wave
+
+            import numpy as np
+
+            directory.mkdir(parents=True, exist_ok=True)
+            path = directory / f"{entry_id}.wav"
+            data = np.asarray(samples)
+            if data.dtype != np.int16:
+                data = np.clip(data, -1.0, 1.0) * 32767 if data.dtype.kind == "f" else data
+                data = data.astype(np.int16)
+            with wave.open(str(path), "wb") as out:
+                out.setnchannels(1)
+                out.setsampwidth(2)
+                out.setframerate(rate)
+                out.writeframes(data.tobytes())
+            return path
+        except Exception as exc:  # noqa: BLE001
+            log.warning("Could not save audio for entry %d: %s", entry_id, exc)
+            return None
+
     # -- lifecycle ---------------------------------------------------------
 
     def start(self) -> Path | None:

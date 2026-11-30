@@ -1160,6 +1160,8 @@ class Pipeline:
             source=clip.source if self.multi_source else "",
         )
         audio = _segment_audio(clip, segment)
+        if self.session is not None:
+            self.session.save_audio(entry.id, audio, TARGET_RATE)
         self._remember_audio(entry.id, audio)
         self._voice_pass(entry, audio)
         if self.session is not None:

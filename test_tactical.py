@@ -286,6 +286,13 @@ def test_go_ahead_and_stand_by_mark_the_opening_call_as_addressed() -> None:
         ("Net control, bike for, rider down in area C.", "K7HHH"),  # Parakeet
         ("SAG to, rider needs a pickup", "K7GGG"),
         ("Net control, SAG2", "K7GGG"),  # Whisper
+        ("Net control, this is aid free.", "K7BBB"),  # Parakeet on air, for "three"
+        ("Aid tree, runner through", "K7BBB"),
+        # On air 2026-11-29: "bike" misheard, and "net" dropped from Net Control.
+        ("Control type four.", "K7HHH"),
+        ("Control fight for fight for Marty", "K7HHH"),
+        ("Okay, back four.", "K7HHH"),
+        ("Next control, bite four", "K7HHH"),
     ],
 )
 def test_number_homophones_written_by_the_engines(text, expected) -> None:
@@ -294,3 +301,6 @@ def test_number_homophones_written_by_the_engines(text, expected) -> None:
 
 def test_a_homophone_mid_sentence_is_only_a_mention() -> None:
     assert speaker("Rider took the bike to the start") is None
+    assert speaker("The runner went back four blocks") is None
+    assert speaker("Back to copy your born and late") is None  # not Bike 2, on air
+    assert speaker("Back for the next one") is None

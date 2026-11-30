@@ -229,11 +229,13 @@ function paintRow(row, entry) {
   row.innerHTML =
     `<td class="time">${fmtTime(entry.timestamp)}${src}${late}${escalation}</td>` +
     `<td class="call" title="Click to set the callsign">${callsignCellHTML(entry)}</td>` +
-    `<td class="text">${traffic}</td>` +
+    `<td class="text">${entry.clip_duration > 0 ? `<button class="play" title="Listen to this transmission">▶</button>` : ""}${traffic}</td>` +
     `<td class="conf"><span class="bar${pct < 60 ? " low" : ""}"><span style="width:${pct}%"></span></span>${pct}%</td>`;
   // Transcript text is model output, so it is appended as text, never markup.
   row.querySelector(".text").appendChild(document.createTextNode(entry.raw_text));
   row.querySelector(".call").onclick = () => openCorrection(row, entry);
+  const play = row.querySelector(".play");
+  if (play) play.onclick = (event) => { event.stopPropagation(); playEntry(entry.id, play); };
   const trafficBadge = row.querySelector(".traffic");
   if (trafficBadge && canAcknowledgeTraffic) {
     const toggle = (event) => {
@@ -307,11 +309,11 @@ function openCorrection(row, entry) {
   const select = document.createElement("select");
   select.innerHTML =
     `<option value="">— pick station —</option>` +
-    roster
+    rosterByTactical()
       .map(
         (s) =>
           `<option value="${s.callsign}"${s.callsign === entry.matched_callsign ? " selected" : ""}>` +
-          `${s.callsign}${s.name ? ` — ${s.name}` : ""}</option>`
+          `${escapeHTML(stationLabel(s))}</option>`
       )
       .join("");
 
@@ -552,6 +554,7 @@ async function loadHistory() {
   const res = await fetch("/api/history");
   const data = await res.json();
   roster = data.roster;
+  fillManualStations();
   sources = data.sources || [];
   canAcknowledgeTraffic = data.acknowledge_traffic !== false;
   document.getElementById("mapBtn").hidden = !data.map;
@@ -880,7 +883,7 @@ statusBtn.onclick = () => {
 };
 
 function stat(key, value, level = "") {
-  return `<span class="stat"><span class="k">${key}</span><span class="v ${level}">${value}</span></span>`;
+  return `<span class="stat" data-key="${key}"><span class="k">${key}</span><span class="v ${level}">${value}</span></span>`;
 }
 
 function meter(fraction, level = "") {
@@ -1276,3 +1279,69 @@ document.getElementById("rosterBtn").onclick = (event) => {
   const showing = document.body.classList.toggle("show-roster");
   event.currentTarget.classList.toggle("active", showing);
 };
+
+// Manual log entries: what the radio carried but the transcriber missed.
+const manualForm = document.getElementById("manualForm");
+const manualStation = document.getElementById("manualStation");
+const manualText = document.getElementById("manualText");
+
+// Both station pickers: tactical call first, because that is what is said on
+// the air ("Bike 4"), with the FCC callsign beside it.
+function rosterByTactical() {
+  return [...roster].sort((a, b) =>
+    (a.tactical || a.callsign).localeCompare(b.tactical || b.callsign, undefined, { numeric: true }));
+}
+
+function stationLabel(s) {
+  return s.tactical ? `${s.tactical} — ${s.callsign}` : `${s.callsign}${s.name ? ` — ${s.name}` : ""}`;
+}
+
+function fillManualStations() {
+  const keep = manualStation.value;
+  manualStation.innerHTML = '<option value="">Station…</option>';
+  for (const s of rosterByTactical()) {
+    const opt = document.createElement("option");
+    opt.value = s.callsign;
+    opt.textContent = stationLabel(s);
+    manualStation.appendChild(opt);
+  }
+  manualStation.value = keep;
+}
+
+manualForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const body = { callsign: manualStation.value, text: manualText.value };
+  if (!body.callsign && !body.text.trim()) return;
+  try {
+    const res = await fetch("/api/manual", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const data = await res.json();
+    if (!res.ok) { showToast(data.error || "Could not log it"); return; }
+    manualText.value = "";
+    manualStation.value = "";
+    manualText.focus();
+  } catch (err) {
+    showToast("Could not log it: " + err);
+  }
+});
+
+// Listen to one transmission: the check on a garbled line.
+let playing = null;
+function playEntry(id, button) {
+  if (playing) {
+    const [audio, btn] = playing;
+    audio.pause();
+    btn.textContent = "▶";
+    playing = null;
+    if (btn === button) return;  // second tap stops it
+  }
+  const audio = new Audio(`/api/audio/${id}`);
+  audio.onended = () => { button.textContent = "▶"; playing = null; };
+  audio.onerror = () => { button.textContent = "▶"; playing = null; showToast("No audio saved for that line"); };
+  button.textContent = "■";
+  playing = [audio, button];
+  audio.play().catch(() => { button.textContent = "▶"; playing = null; });
+}

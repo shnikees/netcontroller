@@ -863,6 +863,11 @@ _SELF_ID_AFTER_RE = re.compile(r"^[\s,.;:!\-]*(?:checking\s+in|calling)\b", re.I
 absent -- "runner from Aid 3 just arrived" is a mention, not an ID -- and so is
 a bare "here" outside the opening, which turns up in ordinary sentences."""
 
+_FCC_SELF_ID_BEFORE_RE = re.compile(r"\b(?:this(?:\s+is|'s)|de)[\s,.;:!\-]*$", re.I)
+"""Self-identification before an FCC callsign. Adds the CW-style "de" that
+some operators say on voice ("N7KJK de N3HFS"); never used for tactical calls,
+where "de" could be part of an ordinary sentence."""
+
 _OPENING_HERE_RE = re.compile(r"^[\s,.;:!\-]*here\b", re.I)
 """"Net Control here" -- self-identification, but only trusted at the opening."""
 
@@ -885,15 +890,32 @@ for three of ten synthetic test lines. So the hub is only the speaker when it
 says so: "this is Net Control", "Net Control here", or as the second call of a
 calling pattern ("Bike 2, Net Control")."""
 
-_NUMBER_HOMOPHONES = {2: ("to", "too"), 4: ("for", "fore")}
+_WORD_SOUNDALIKES = {"bike": ("type", "fight", "back", "bite", "twice")}
+"""What Parakeet wrote for "bike" on air on 2026-11-29, through a weak repeater:
+"Control type four", "Control fight for", "Okay, back five", "this is bite",
+"Twice three". Only ever part of a tactical pattern -- the word followed by
+the station's number -- and a speaker only where the protocol puts one, so
+"back four blocks" mid-sentence is a mention at most."""
+
+_EVERYDAY_SOUNDALIKES = {"back"}
+"""Soundalikes that are also everyday words, so they never pair with a number
+homophone: "back to copy" opened a transmission on air and is not Bike 2."""
+
+_NUMBER_HOMOPHONES = {2: ("to", "too"), 3: ("free", "tree"), 4: ("for", "fore")}
 """How a number after a tactical word gets written by an engine that heard it
 correctly but chose the wrong spelling. Measured, not guessed: Parakeet wrote
 "Net control, sag to" for SAG 2 and "bike for" for Bike 4 on synthetic test
-audio. Only the two observed are included. A homophone only counts inside a
+audio, and on air on 2026-11-29 wrote "this is bike free" for Bike 3 ("tree"
+is the same mishearing without the F). Only those observed are included. A homophone only counts inside a
 tactical pattern -- "sag to", never a bare "to" -- and a mid-sentence "bike to
 the start" is at worst a mention, which never names a speaker."""
 
 _WORD_RE = re.compile(r"[a-z0-9']+", re.I)
+
+
+_NOT_BEFORE_HOMOPHONE = r"(?![\s\-#.,]+(?:%s)\b)" % "|".join(
+    w for words in _NUMBER_HOMOPHONES.values() for w in words
+)
 
 
 def _tactical_regex(tactical: str) -> re.Pattern | None:
@@ -911,7 +933,17 @@ def _tactical_regex(tactical: str) -> re.Pattern | None:
             piece = "(?:" + "|".join(alternatives) + ")"
             separator = _BEFORE_NUMBER
         else:
-            piece = re.escape(token.lower())
+            word = token.lower()
+            following = tokens[index + 1].lower() if index + 1 < len(tokens) else ""
+            if word == "net" and following == "control":
+                # "Net" is the word the engine drops: "Control, bike four",
+                # "Next control". Optional, so "Control" alone opens as the hub.
+                piece = "(?:net|next)?"
+            else:
+                piece = "(?:" + "|".join(
+                    re.escape(w) + (_NOT_BEFORE_HOMOPHONE if w in _EVERYDAY_SOUNDALIKES else "")
+                    for w in (word, *_WORD_SOUNDALIKES.get(word, ()))
+                ) + ")"
             separator = r"[\s\-]*"
         if index:
             parts.append(separator)
@@ -1236,6 +1268,30 @@ class CallsignMatcher:
         )
 
     def match(self, text: str) -> MatchResult:
+        # A callsign the speaker marks as their own outranks every other one
+        # in the transmission. "N7KJK, N7KJK, are you out there? This is
+        # N3HFS" is N3HFS calling, and taking the first callsign heard put the
+        # station being *called* on the log -- seen live on 2026-11-29.
+        self_ids = [
+            token
+            for token in extract_candidate_tokens(tokenize(text))
+            if _FCC_SELF_ID_BEFORE_RE.search(text[max(0, token.start - 20) : token.start])
+            or _SELF_ID_AFTER_RE.match(text[token.end :])
+        ]
+        if self_ids:
+            best_self: MatchResult | None = None
+            for token in self_ids:
+                result = self._match_candidate(token.text)
+                if result.matched:
+                    result.start, result.end = token.start, token.end
+                    return result
+                if best_self is None or result.score > best_self.score:
+                    best_self = result
+            # The speaker said who they were and it did not match: better an
+            # unmatched line than the station they were calling.
+            assert best_self is not None
+            return best_self
+
         normalized = normalize(text)
         candidates = extract_candidates(normalized)
         if not candidates:

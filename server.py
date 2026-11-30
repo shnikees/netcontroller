@@ -44,6 +44,11 @@ class CorrectionRequest(BaseModel):
     callsign: str
 
 
+class ManualRequest(BaseModel):
+    callsign: str = ""
+    text: str = ""
+
+
 class TrafficRequest(BaseModel):
     entry_id: int
     cleared: bool = True
@@ -139,7 +144,8 @@ def create_app(
             {
                 "entries": store.all(),
                 "roster": [
-                    {"callsign": e.callsign, "name": e.name, "position": e.position}
+                    {"callsign": e.callsign, "name": e.name, "position": e.position,
+                     "tactical": (e.tactical or "").split("|")[0].strip()}
                     for e in roster
                 ],
                 "check_ins": store.check_ins(),
@@ -221,6 +227,46 @@ def create_app(
                 "voice_learned": voice_learned,
             }
         )
+
+    @app.get("/api/audio/{entry_id}")
+    async def entry_audio(entry_id: int):
+        """The recording behind one log line, for listening to a garbled one."""
+        directory = getattr(session, "audio_dir", None)
+        path = directory / f"{entry_id}.wav" if directory is not None else None
+        if path is None or not path.is_file():
+            return JSONResponse({"error": "No audio for that line"}, status_code=404)
+        return FileResponse(path, media_type="audio/wav")
+
+    @app.post("/api/manual")
+    async def manual(payload: ManualRequest) -> JSONResponse:
+        """A line net control logs by hand: what the radio heard but the
+        transcriber missed. Saved and broadcast exactly like a heard one, and
+        marked `manual` so the record shows who wrote it."""
+        callsign = payload.callsign.strip().upper()
+        text = payload.text.strip()
+        if not callsign and not text:
+            return JSONResponse({"error": "Nothing to log"}, status_code=400)
+        if callsign and callsign not in by_callsign:
+            return JSONResponse({"error": f"{callsign} is not on the roster"}, status_code=400)
+        station = by_callsign.get(callsign)
+        entry = store.add(
+            started_at=datetime.now(),
+            matched=station is not None,
+            matched_callsign=callsign or None,
+            operator_name=station.name if station else "",
+            position=station.position if station else "",
+            raw_text=text or "(logged by net control)",
+            confidence=1.0,
+            match_score=100.0 if station else 0.0,
+            clip_duration=0.0,
+            unmatched_reason="" if station else "logged by hand",
+            source="manual",
+        )
+        if session is not None:
+            session.append(entry)
+        log.info("Manual entry %d: %s | %s", entry.id, callsign or "-", entry.raw_text)
+        await broadcaster.broadcast({"type": "entry", "entry": entry.to_dict()})
+        return JSONResponse({"entry": entry.to_dict()})
 
     @app.post("/api/traffic")
     async def traffic(payload: TrafficRequest) -> JSONResponse:

@@ -53,7 +53,7 @@
   aside {
     width: 15rem; flex: none; padding: 1rem;
     border-right: 1px solid var(--line);
-    position: sticky; top: 3.75rem; max-height: calc(100vh - 3.75rem); overflow-y: auto;
+    position: sticky; top: 3.75rem; max-height: calc(100vh - 3.75rem - 4.5rem); overflow-y: auto;
   }
   aside h2 { font-size: 0.8rem; text-transform: uppercase; color: var(--muted); margin: 0 0 0.6rem; letter-spacing: 0.08em; }
   .roster-item {
@@ -195,7 +195,7 @@
     display: block; font-size: 0.7rem; font-weight: 400; color: var(--muted);
   }
   .toast {
-    position: fixed; bottom: 1.25rem; left: 50%; transform: translateX(-50%);
+    position: fixed; bottom: 5rem; left: 50%; transform: translateX(-50%);
     background: var(--panel); color: var(--text);
     border: 1px solid var(--accent); border-radius: 8px;
     padding: 0.6rem 1rem; font-size: 0.9rem; z-index: 5;
@@ -225,6 +225,27 @@
     background: #161b23; border-bottom: 1px solid var(--line);
   }
   #status[hidden] { display: none; }
+  /* In the top bar beside the counts, not a row of its own. */
+  header #status {
+    padding: 0; background: none; border: 0; gap: 1rem;
+    flex: 1 1 0; min-width: 12rem; flex-wrap: nowrap; overflow: hidden; white-space: nowrap;
+  }
+  header #status .stat { flex: none; }
+  header #status .stat[data-key="compute"] { display: none; }
+  /* Pinned to the bottom of the screen: logging by hand has to be one tap
+     away mid-net, not a scroll back to the top. */
+  #manualForm {
+    display: flex; gap: 0.4rem; z-index: 4;
+    position: fixed; left: 0; right: 0; bottom: 0;
+    padding: 0.5rem 0.75rem calc(0.5rem + env(safe-area-inset-bottom));
+    background: var(--panel); border-top: 1px solid var(--line);
+    box-shadow: 0 -4px 16px rgba(0,0,0,0.35);
+  }
+  body { padding-bottom: 4.5rem; }
+  #manualForm select, #manualForm input, #manualForm button { font: inherit; padding: 0.35rem 0.5rem; }
+  #manualStation { max-width: 14rem; width: 38%; flex: none; }
+  #manualText { flex: 1; min-width: 0; }
+  button.play { font: inherit; font-size: 0.85em; margin-right: 0.45rem; padding: 0.1rem 0.45rem; cursor: pointer; }
   .stat { display: flex; align-items: baseline; gap: 0.4rem; white-space: nowrap; }
   .stat .k { font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.07em; }
   .stat .v { color: var(--text); font-variant-numeric: tabular-nums; font-weight: 600; }
@@ -359,6 +380,7 @@
   <h1>Net Control — Live Transcript</h1>
   <div class="status"><span class="dot" id="dot"></span><span id="conn">connecting…</span></div>
   <div class="status"><span id="stats">0 transmissions · 0 stations</span></div>
+  <div id="status"></div>
   <div class="spacer"></div>
   <button id="alertBtn" class="active" title="Beep when the pipeline goes unhealthy">Alerts: on</button>
   <button id="scrollBtn" class="active">Auto-scroll: on</button>
@@ -371,7 +393,11 @@
   <button id="exportBtn">Export log</button>
 </header>
 <div id="banner" hidden></div>
-<div id="status"></div>
+<form id="manualForm" autocomplete="off">
+  <select id="manualStation" title="Which station (optional)"><option value="">Station…</option></select>
+  <input id="manualText" placeholder="Log what was heard, Enter to save" enterkeyhint="send">
+  <button type="submit">Log</button>
+</form>
 <div class="layout">
   <aside>
     <h2>Roster</h2>

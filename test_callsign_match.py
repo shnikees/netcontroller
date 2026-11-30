@@ -549,3 +549,37 @@ def test_a_bare_prefix_is_not_joined_to_a_long_word() -> None:
     from callsign_match import normalize
 
     assert "W6TESTING" not in normalize("W six testing")
+
+
+# -- "this is" names the speaker ----------------------------------------------
+#
+# Heard live on 2026-11-29: "N.. N.., are you out there? This is N.." went on
+# the log as the station being called, because the first callsign in a
+# transmission won. A callsign the speaker marks as their own wins instead.
+# Callsigns here are fictional.
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "K seven X Y Z, K seven X Y Z, are you out there? This is W six A B C",
+        "Kilo Seven X-ray Yankee Zulu, this is Whiskey Six Alpha Bravo Charlie",
+        "K7XYZ de W6ABC",
+        "K7XYZ, W6ABC calling",
+        "W6ABC checking in, traffic for K7XYZ",
+    ],
+)
+def test_the_self_identified_callsign_is_the_speaker(text: str) -> None:
+    result = W6ABC_MATCHER.match(text)
+    assert result.matched and result.callsign == "W6ABC"
+
+
+def test_a_garbled_self_id_is_unmatched_not_the_called_station() -> None:
+    """Better an unmatched line than the station they were calling."""
+    result = W6ABC_MATCHER.match("K7XYZ K7XYZ, this is Q nine Q Q Q")
+    assert not (result.matched and result.callsign == "K7XYZ")
+
+
+def test_without_a_self_id_the_first_callsign_still_wins() -> None:
+    result = W6ABC_MATCHER.match("W6ABC, traffic for K7XYZ")
+    assert result.matched and result.callsign == "W6ABC"
